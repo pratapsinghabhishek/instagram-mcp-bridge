@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+/**
+ * index.ts — Instagram Posting MCP local bridge (v1).
+ *
+ * Temporary local server on the user's PC. No cloud server in v1.
+ * Two modes:
+ *   stdio (default) — local AI (Claude Code / Codex / VS Code) launches it
+ *                     on demand; it exits when that AI stops using it.
+ *   --http          — remote AI (e.g. over Tailscale) reaches it at
+ *                     http://<pc>:8788/mcp with a secret token.
+ *
+ * Auto idle-off: after IDLE_TIMEOUT_MINUTES (default 5) with no tool
+ * calls, the bridge logs and exits. The wake helper (wake-helper.js)
+ * can start it again on an authenticated /wake signal.
+ *
+ * Flags:
+ *   --help        show usage and exit
+ *   --list-tools  print the 10 tool names + descriptions, no token needed
+ *   --dry-run     force dry-run mode (no real Instagram call)
+ *   --http        Streamable HTTP mode instead of stdio
+ *   --port N      HTTP port (default from MCP_HTTP_PORT / 8788)
+ */
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { config, credentialsStatus, canCallLive } from "./config.js";
+import { registerTools, TOOL_NAMES } from "./tools.js";
+
+const args = process.argv.slice(2);
+const isHttp = args.includes("--http");
+const dryRunFlag = args.includes("--dry-run");
+if (dryRunFlag) process.env.IG_DRY_RUN = "true";
+const portArg = args.indexOf("--port");
+const portVal = portArg >= 0 ? Number(args[portArg + 1]) : config.httpPort;
+if (!Number.isInteger(portVal) || portVal < 1 || portVal > 65535) {
+  console.error(`[instagram-mcp-bridge] Invalid --port "${portArg >= 0 ? args[portArg + 1] : ""}" — use a port number 1-65535, or leave it out (default ${config.httpPort}).`);
+  process.exit(1);
+}
+const httpPort = portVal;
+
+const TOOL_DESCRIPTIONS: Record<string, string> = {
+  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover required) — approval required first",
+  post_feed_image: "Publish a feed photo — approval required first",
+  post_story: "Publish a Story (image or video) — approval required first",
+  schedule_post: "Schedule a reel/image for a future time — approval required first",
+  list_posts: "List recent posts/reels (read-only)",
+  get_post_insights: "Lifetime insights for one post (read-only)",
+  get_account_insights: "Account totals/trends (read-only)",
+  update_post_settings: "Turn comments on/off on a post — approval required first",
+  request_uninstall: "Start the uninstall flow — returns a one-time link; nothing is deleted until the user clicks the final Uninstall button in their browser",
+  set_startup_mode: "Switch between auto-start and on-demand, any time, no reinstall — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) switches and saves it to config.json",
+};
+
+if (args.includes("--help")) {
+  console.log(`Instagram Posting MCP — local bridge v1
+Temporary local server on your PC. No cloud server in v1.
+
+Usage:
+  node dist/index.js                  stdio mode (default, local AI)
+  node dist/index.js --http           HTTP mode on port ${httpPort} (remote AI via Tailscale)
+  node dist/index.js --http --port N  HTTP mode on port N
+  node dist/index.js --dry-run        force dry-run (no real Instagram call)
+  node dist/index.js --list-tools     print the 10 tools and exit
+  node dist/index.js --help           this help
+
+Tools (${TOOL_NAMES.length}): ${TOOL_NAMES.join(", ")}
+Status: ${credentialsStatus()}
+Idle-off: exits after ${config.idleTimeoutMinutes} min with no tool calls.
+Docs: README.md in this folder.`);
+  process.exit(0);
+}
+
+if (args.includes("--list-tools")) {
+  console.log(JSON.stringify({ tools: TOOL_NAMES.map((n) => ({ name: n, description: TOOL_DESCRIPTIONS[n] })), status: credentialsStatus() }, null, 2));
+  process.exit(0);
+}
+
+// --- Auto idle-off -------------------------------------------------------
+let idleTimer: NodeJS.Timeout | undefined;
+function armIdleTimer(): void {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    console.error(`[instagram-mcp-bridge] Idle for ${config.idleTimeoutMinutes} min — shutting down (temporary local server off). Start it again when you need to post.`);
+    process.exit(0);
+  }, config.idleTimeoutMinutes * 60_000);
+  idleTimer.unref?.();
+}
+function poke(): void {
+  armIdleTimer();
+}
+
+const server = new McpServer({ name: "instagram-posting-bridge", version: "1.0.0" });
+registerTools(server, { poke });
+
+async function main(): Promise<void> {
+  armIdleTimer();
+  if (!isHttp) {
+    const transport = new StdioServerTransport();
+    await server.connect(transport);
+    console.error(`[instagram-mcp-bridge] Running (stdio). ${credentialsStatus()} Idle-off after ${config.idleTimeoutMinutes} min.`);
+    return;
+  }
+
+  // HTTP mode — secret token required for live use.
+  // FAIL CLOSED (fixed in the 2026-12-03 security audit): if the bridge
+  // has live Instagram credentials and no MCP_SECRET_TOKEN, ANY machine
+  // that can reach this port (LAN, or anyone on the Tailscale network)
+  // could post to the account. Refuse to start instead of warning only.
+  // Dry-run mode (no live calls possible) still starts with a warning.
+  if (!config.secretToken && canCallLive()) {
+    console.error(
+      "[instagram-mcp-bridge] REFUSING to start HTTP mode: live Instagram credentials are set " +
+        "but MCP_SECRET_TOKEN is empty — anyone who could reach this port could post to the account. " +
+        "Set a long random MCP_SECRET_TOKEN in .env and restart. (Dry-run mode is safe without one.)",
+    );
+    process.exit(1);
+  }
+  if (!config.secretToken) {
+    console.error(
+      "[instagram-mcp-bridge] WARNING: HTTP mode has NO MCP_SECRET_TOKEN set — " +
+        "anyone who can reach this port can call the bridge. " +
+        "Set MCP_SECRET_TOKEN in .env before real use (dry-run mode is safe: it makes no Instagram calls).",
+    );
+  }
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+  const http = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.url !== "/mcp") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Use POST /mcp with an MCP client." }));
+      return;
+    }
+    const token = req.headers["x-mcp-token"] ?? req.headers.authorization?.replace(/^Bearer\s+/i, "");
+    if (config.secretToken && token !== config.secretToken) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "Missing or wrong MCP secret token (X-MCP-Token / Bearer)." }));
+      return;
+    }
+    poke();
+    try {
+      await transport.handleRequest(req, res, req.method === "POST" ? await readBody(req) : undefined);
+    } catch (e) {
+      console.error("[instagram-mcp-bridge] HTTP error:", e);
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+      }
+    }
+  });
+  http.listen(httpPort, () => {
+    console.error(`[instagram-mcp-bridge] Running (HTTP) on :${httpPort}/mcp. ${credentialsStatus()} Idle-off after ${config.idleTimeoutMinutes} min.`);
+  });
+}
+
+const MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024; // MCP requests are small JSON; cap the body so a huge request cannot exhaust memory.
+
+function readBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooBig = false;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_HTTP_BODY_BYTES) {
+        tooBig = true;
+        req.destroy();
+        reject(new Error("Request body too large (over 10 MB)."));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (tooBig) return;
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf-8")) : undefined);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+main().catch((e: unknown) => {
+  console.error("[instagram-mcp-bridge] Fatal:", e);
+  process.exit(1);
+});

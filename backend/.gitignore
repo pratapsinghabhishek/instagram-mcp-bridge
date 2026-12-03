@@ -1,0 +1,4 @@
+# Backend secrets + runtime data — never commit
+.env
+data/
+*.log

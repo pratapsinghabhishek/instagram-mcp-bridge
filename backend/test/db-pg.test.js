@@ -1,0 +1,134 @@
+/**
+ * db-pg.test.js — Postgres adapter tests. RUNS ONLY WHEN DATABASE_URL IS SET.
+ *
+ *   DATABASE_URL=postgresql://user:pass@host/db?sslmode=require npm test
+ *
+ * Without DATABASE_URL every test here is skipped — the SQLite suite
+ * (db.test.js) is what runs in CI / local dev. Use a throwaway database
+ * (a fresh Neon branch is ideal): the tests create their own rows with a
+ * `pg-` prefix and delete them in `after()`, but they DO run the real
+ * migration (CREATE TABLE IF NOT EXISTS) on the given database.
+ *
+ * No real credentials, tokens or IG user ids are used anywhere here —
+ * every value is a fake test string, and only SHA-256 hashes land in the DB.
+ */
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import {
+  openPgDb,
+  closeDb,
+  createOAuthState,
+  consumeOAuthState,
+  completeOAuthState,
+  findCompletedStateByDeliveryToken,
+  createUploadTicket,
+  countRecentTickets,
+  getUploadTicket,
+  consumeUploadTicketUse,
+  insertMedia,
+  getMedia,
+  deleteMediaRow,
+  listExpiredMedia,
+  recordDownload,
+  downloadStats,
+  purgeExpired,
+} from "../src/db-pg.js";
+import { hashToken } from "../src/security.js";
+
+const DATABASE_URL = process.env.DATABASE_URL || "";
+// Skip the whole file without a live Postgres to talk to.
+const it = DATABASE_URL ? test : test.skip;
+
+let pool = null;
+if (DATABASE_URL) {
+  pool = await openPgDb(DATABASE_URL);
+}
+
+after(async () => {
+  if (!pool) return;
+  // Remove every row these tests created (all carry the pg- prefix / marker).
+  await pool.query(`DELETE FROM oauth_states WHERE state LIKE 'pg-%'`);
+  await pool.query(`DELETE FROM upload_tickets WHERE ig_user_id_hash = 'pg-aabbcc'`);
+  await pool.query(`DELETE FROM media_files WHERE media_id LIKE 'pg-%'`);
+  await pool.query(`DELETE FROM download_counts WHERE version = 'pg-test-1.0.0'`);
+  await closeDb(pool);
+});
+
+it("pg: oauth state single-use, 10-minute expiry, delivery token by hash only", async () => {
+  await createOAuthState(pool, { state: "pg-s1", deliveryToken: "pg-deliv-1", returnTo: "http://127.0.0.1:8791/oauth-result" });
+  const row = await consumeOAuthState(pool, "pg-s1");
+  assert.ok(row);
+  assert.equal(row.return_to, "http://127.0.0.1:8791/oauth-result");
+  // BIGINT timestamps come back as JS numbers, like the SQLite rows.
+  assert.equal(typeof row.created_at, "number");
+  assert.equal(await consumeOAuthState(pool, "pg-s1"), null); // replay fails
+  assert.equal(await consumeOAuthState(pool, "pg-nope"), null);
+  assert.ok(!JSON.stringify(row).includes("pg-deliv-1"));
+});
+
+it("pg: completion + ticket trade works only after completion, within 24h", async () => {
+  await createOAuthState(pool, { state: "pg-s2", deliveryToken: "pg-deliv-2", returnTo: "http://127.0.0.1:8791/x" });
+  assert.equal(await findCompletedStateByDeliveryToken(pool, "pg-deliv-2"), null);
+  await consumeOAuthState(pool, "pg-s2");
+  await completeOAuthState(pool, "pg-s2", "999888777");
+  const done = await findCompletedStateByDeliveryToken(pool, "pg-deliv-2");
+  assert.ok(done);
+  assert.equal(done.ig_user_id_hash.length, 64); // sha-256 hex, not the id
+  assert.ok(!JSON.stringify(done).includes("999888777"));
+  assert.equal(await findCompletedStateByDeliveryToken(pool, "pg-wrong"), null);
+});
+
+it("pg: upload ticket 24h, max 5 uploads, then exhausted; recent-ticket cap counts", async () => {
+  const t = await createUploadTicket(pool, { ticket: "pg-tick-1", igUserIdHash: "pg-aabbcc" });
+  assert.equal(t.maxUploads, 5);
+  assert.ok(await getUploadTicket(pool, "pg-tick-1"));
+  assert.equal(await countRecentTickets(pool, "pg-aabbcc"), 1);
+  for (let i = 0; i < 5; i++) assert.ok(await consumeUploadTicketUse(pool, "pg-tick-1"));
+  assert.equal(await getUploadTicket(pool, "pg-tick-1"), null); // used up
+  assert.equal(await consumeUploadTicketUse(pool, "pg-tick-1"), null);
+  assert.equal(await getUploadTicket(pool, "pg-nope"), null);
+});
+
+it("pg: media index insert / get / list-expired / delete round-trips", async () => {
+  await insertMedia(pool, {
+    mediaId: "pg-abc123.mp4",
+    igUserIdHash: "pg-aabbcc",
+    contentType: "video/mp4",
+    bytes: 12345,
+    deleteToken: "pg-del-1",
+    expiresAt: Date.now() + 3600_000,
+  });
+  const row = await getMedia(pool, "pg-abc123.mp4");
+  assert.equal(row.content_type, "video/mp4");
+  assert.equal(row.bytes, 12345);
+  assert.equal(typeof row.bytes, "number");
+  assert.ok(!JSON.stringify(row).includes("pg-del-1")); // only the hash is stored
+  assert.deepEqual(await listExpiredMedia(pool, Date.now() + 7200_000), [{ media_id: "pg-abc123.mp4" }]);
+  assert.equal(await deleteMediaRow(pool, "pg-abc123.mp4"), true);
+  assert.equal(await getMedia(pool, "pg-abc123.mp4"), null);
+});
+
+it("pg: download counts are anonymous aggregates only", async () => {
+  await recordDownload(pool, { os: "windows", version: "pg-test-1.0.0" });
+  await recordDownload(pool, { os: "windows", version: "pg-test-1.0.0" });
+  await recordDownload(pool, { os: "macos", version: "pg-test-1.0.0" });
+  await recordDownload(pool, { os: "'; DROP TABLE download_counts; --", version: "pg-test-1.0.0" });
+  const stats = await downloadStats(pool, 30);
+  const win = stats.find((r) => r.os === "windows" && r.version === "pg-test-1.0.0");
+  assert.equal(win.count, 2);
+  const mac = stats.find((r) => r.os === "macos" && r.version === "pg-test-1.0.0");
+  assert.equal(mac.count, 1);
+  // Hostile input was sanitised to "unknown", not executed.
+  assert.ok(stats.some((r) => r.os === "unknown" && r.version === "pg-test-1.0.0"));
+});
+
+it("pg: purgeExpired removes stale states and tickets", async () => {
+  await createOAuthState(pool, { state: "pg-old", deliveryToken: "pg-d", returnTo: "http://127.0.0.1:1/x" });
+  await pool.query("UPDATE oauth_states SET created_at = $1 WHERE state = 'pg-old'", [Date.now() - 60 * 60 * 1000]);
+  const purged = await purgeExpired(pool);
+  assert.equal(purged.states, 1);
+  assert.equal(await consumeOAuthState(pool, "pg-old"), null);
+  // hashToken is what the adapter stores — the plain ticket is never in the DB.
+  const { rows } = await pool.query("SELECT ticket_hash FROM upload_tickets WHERE ticket_hash = $1", [hashToken("pg-tick-1")]);
+  assert.equal(rows.length, 1);
+});

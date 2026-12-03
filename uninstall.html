@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uninstall Instagram MCP Bridge</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #f6f7f9; color: #1a1a1a; }
+  .box { max-width: 560px; margin: 48px auto; background: #fff; border: 1px solid #e2e2e2; border-radius: 12px; padding: 28px; box-shadow: 0 2px 12px rgba(0,0,0,.06); }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  p { line-height: 1.55; color: #444; }
+  .note { background: #fff7e6; border: 1px solid #f0d9a0; border-radius: 8px; padding: 12px; font-size: 14px; }
+  .btns { display: flex; gap: 12px; margin-top: 20px; flex-wrap: wrap; }
+  button { font-size: 16px; padding: 12px 20px; border-radius: 8px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+  button.primary { background: #c81e1e; border-color: #c81e1e; color: #fff; }
+  button.primary:disabled { opacity: .55; cursor: wait; }
+  button.secondary { background: #f0f0f0; }
+  .reasons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  .reason { border: 1px solid #ccc; border-radius: 20px; padding: 8px 14px; background: #fff; font-size: 14px; cursor: pointer; }
+  .reason[aria-pressed="true"] { background: #1a1a1a; color: #fff; border-color: #1a1a1a; }
+  textarea { width: 100%; min-height: 72px; border: 1px solid #ccc; border-radius: 8px; padding: 10px; font: inherit; resize: vertical; }
+  label.check { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0; font-size: 15px; line-height: 1.5; }
+  .hidden { display: none; }
+  .thanks { font-size: 20px; }
+  .small { font-size: 13px; color: #666; }
+  .error { color: #c81e1e; }
+</style>
+</head>
+<body>
+<div class="box" id="step1">
+  <h1>Do you want to uninstall this?</h1>
+  <p>This will remove the <strong>Instagram MCP Bridge</strong> from your PC — the small local software that lets your AI post to Instagram.</p>
+  <div class="note">Nothing has been uninstalled yet. Clicking <strong>Yes</strong> only takes you to the next step. Nothing is deleted until you click the final <strong>Uninstall</strong> button there.</div>
+  <div class="btns">
+    <button class="primary" id="yesBtn" type="button">Yes, uninstall</button>
+    <button class="secondary" id="noBtn" type="button">No, keep it</button>
+  </div>
+  <p class="small">Your Instagram posts stay on Instagram. Uninstalling only removes this software from your PC.</p>
+  <p class="error hidden" id="tokenError">This uninstall link has expired or was already used. Please ask your AI to start uninstall again — it will give you a fresh link.</p>
+</div>
+
+<div class="box hidden" id="step2">
+  <h1>Before you go — quick feedback (optional)</h1>
+  <p>What made you uninstall? Pick one, or skip this — it is optional, and it never leaves your PC.</p>
+  <div class="reasons" id="reasons">
+    <button type="button" class="reason" data-reason="Not using it">Not using it</button>
+    <button type="button" class="reason" data-reason="Too complicated">Too complicated</button>
+    <button type="button" class="reason" data-reason="Found another tool">Found another tool</button>
+    <button type="button" class="reason" data-reason="Privacy concern">Privacy concern</button>
+    <button type="button" class="reason" data-reason="Something broke">Something broke</button>
+    <button type="button" class="reason" data-reason="Other">Other</button>
+  </div>
+  <textarea id="feedbackText" placeholder="Anything else you want to tell us? (optional)"></textarea>
+  <label class="check"><input type="checkbox" id="deleteToken" checked> <span>Also delete my Instagram token and settings (.env, config.json, wake secret). <span class="small">Recommended — otherwise your token stays on this PC.</span></span></label>
+  <p class="small">What will be removed: the bridge + wake helper, auto-start, and (if ticked above) your token and settings. Your Instagram posts are not touched.</p>
+  <div class="btns">
+    <button class="primary" id="finalBtn" type="button">Uninstall</button>
+    <button class="secondary" id="cancelBtn" type="button">Cancel</button>
+  </div>
+  <p class="error hidden" id="uninstallError"></p>
+</div>
+
+<div class="box hidden" id="done">
+  <h1 class="thanks">Thank you for using us</h1>
+  <p id="doneText">The Instagram MCP Bridge has been uninstalled.</p>
+  <p class="small" id="doneDetail"></p>
+  <p class="small">You can close this page. If the install folder is still on your PC, delete it by hand — on Windows a running program cannot delete its own files.</p>
+</div>
+
+<div class="box hidden" id="kept">
+  <h1>Okay — nothing was uninstalled.</h1>
+  <p>The bridge is still on your PC, exactly as it was. You can close this page.</p>
+</div>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var token = params.get("token") || "";
+  var selectedReason = "";
+  function show(id) {
+    ["step1", "step2", "done", "kept"].forEach(function (x) {
+      document.getElementById(x).classList.toggle("hidden", x !== id);
+    });
+  }
+  // The page only opens with a valid one-time token. Check it first.
+  fetch("/api/status?token=" + encodeURIComponent(token))
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (!j.ok || !j.valid) document.getElementById("tokenError").classList.remove("hidden");
+    })
+    .catch(function () { /* offline check fails open — the final call still validates */ });
+
+  document.getElementById("noBtn").addEventListener("click", function () { show("kept"); });
+  document.getElementById("cancelBtn").addEventListener("click", function () { show("kept"); });
+  document.getElementById("yesBtn").addEventListener("click", function () { show("step2"); });
+  document.querySelectorAll(".reason").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var pressed = b.getAttribute("aria-pressed") === "true";
+      document.querySelectorAll(".reason").forEach(function (x) { x.setAttribute("aria-pressed", "false"); });
+      b.setAttribute("aria-pressed", String(!pressed));
+      selectedReason = !pressed ? b.getAttribute("data-reason") : "";
+    });
+  });
+  document.getElementById("finalBtn").addEventListener("click", function () {
+    var btn = document.getElementById("finalBtn");
+    btn.disabled = true;
+    btn.textContent = "Uninstalling…";
+    fetch("/api/uninstall", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: token,
+        delete_token: document.getElementById("deleteToken").checked,
+        feedback_reason: selectedReason,
+        feedback_text: document.getElementById("feedbackText").value,
+        clicked_final_button: true
+      })
+    })
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }); })
+      .then(function (res) {
+        if (!res.body.ok) {
+          document.getElementById("uninstallError").textContent = res.body.error || "Uninstall failed. Nothing was removed.";
+          document.getElementById("uninstallError").classList.remove("hidden");
+          btn.disabled = false;
+          btn.textContent = "Uninstall";
+          return;
+        }
+        document.getElementById("doneText").textContent = res.body.message || "Thank you for using us";
+        document.getElementById("doneDetail").textContent = "Removed: " + (res.body.removed || []).join("; ");
+        show("done");
+      })
+      .catch(function () {
+        document.getElementById("uninstallError").textContent = "Could not reach the uninstall server. Nothing was removed.";
+        document.getElementById("uninstallError").classList.remove("hidden");
+        btn.disabled = false;
+        btn.textContent = "Uninstall";
+      });
+  });
+})();
+</script>
+</body>
+</html>

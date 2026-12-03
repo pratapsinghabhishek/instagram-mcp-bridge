@@ -1,0 +1,20 @@
+{
+  "author": "Abhishek (pratapsinghabhishek)",
+  "description": "Backend for the Instagram Posting MCP Bridge: one-click Instagram OAuth (Meta code -> long-lived token, delivered to the local installer, never stored), temporary public media URLs for Graph API posts, and anonymous download counts. Local dev is zero-dependency (Node 24 stdlib: node:http, node:crypto, node:sqlite); the hosted Postgres path adds one dependency, pg.",
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "MIT",
+  "name": "instagram-mcp-bridge-backend",
+  "private": true,
+  "scripts": {
+    "dev": "node src/server.js",
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

@@ -1,0 +1,25 @@
+# Secrets — never commit these
+.env
+backend/.env
+config.json
+.wake-secret
+*.log
+
+# Runtime data — never commit
+backend/data/
+
+# Build output
+dist/
+node_modules/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Uninstall flow (local only, never commit)
+.uninstall-request.json
+uninstall-feedback.json
+
+# Installer payload output
+dist-package/

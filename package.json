@@ -1,0 +1,34 @@
+{
+  "bin": {
+    "instagram-mcp-bridge": "dist/index.js",
+    "instagram-mcp-wake": "wake-helper.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "zod": "^3.23.8"
+  },
+  "description": "Local-only MCP bridge: lets any AI post to Instagram (reel / feed / story) and read insights, without opening the Instagram app. Temporary local server on the user's PC. No cloud server in v1. 10 tools: 8 posting/reading + request_uninstall + set_startup_mode.",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "instagram-mcp-bridge",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "list-tools": "node dist/index.js --list-tools",
+    "start": "node dist/index.js",
+    "start:dry-run": "node dist/index.js --dry-run",
+    "start:http": "node dist/index.js --http",
+    "wake": "node wake-helper.js",
+    "uninstall-server": "node dist/uninstall-server.js",
+    "package": "bash scripts/package.sh"
+  },
+  "type": "module",
+  "version": "1.0.0",
+  "license": "MIT",
+  "author": "Abhishek (pratapsinghabhishek)"
+}

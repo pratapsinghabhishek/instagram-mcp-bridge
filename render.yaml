@@ -1,0 +1,69 @@
+# render.yaml — Render Blueprint for the Instagram MCP Bridge backend.
+#
+# What this deploys: ONE free web service (Docker, Node 24) running
+# backend/src/server.js. No database is defined here — the database is
+# Neon Postgres (external, free tier), connected via DATABASE_URL.
+#
+# How to use:
+#   1. Create a Neon Postgres database (free tier) and copy its connection
+#      string — it looks like:
+#        postgresql://<user>:<password>@<host>/<db>?sslmode=require
+#   2. In Render: New -> Blueprint -> point at this repo. Render reads
+#      this file and creates the web service.
+#   3. Render will prompt for every env var marked `sync: false` below.
+#      Fill them in the Render dashboard — NEVER commit real values here.
+#   4. After the first deploy, copy the service's public URL
+#      (https://<name>.onrender.com) into BACKEND_PUBLIC_URL, and register
+#      exactly that URL + /oauth/instagram/callback as a Valid OAuth
+#      Redirect URI in the Meta App (Posting MCP Bridge, 1852127846017295).
+#
+# Free-tier facts (checked Dec 2026): the web service sleeps after 15 min
+# without traffic and takes ~1 min to wake; 750 instance hours/month; the
+# disk is ephemeral, so NOTHING persistent may live on it — OAuth states
+# and tickets live in Neon Postgres, temp media lives under MEDIA_DIR and
+# is deleted after 24h anyway. TRUST_PROXY=true because Render terminates
+# TLS and forwards X-Forwarded-For (needed for per-IP rate limits).
+
+services:
+  - type: web
+    name: ig-bridge-backend
+    env: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 3000
+      - key: TRUST_PROXY
+        value: "true"
+      # --- Database (Neon Postgres) ---
+      # Connection string from Neon (with ?sslmode=require). When set, the
+      # backend uses the pg adapter; without it, it falls back to SQLite
+      # on the ephemeral disk (states/tickets lost on restart — don't).
+      - key: DATABASE_URL
+        sync: false
+      # --- Meta App (Posting MCP Bridge) ---
+      # App ID + App Secret from developers.facebook.com -> the app ->
+      # Settings -> Basic. Without these, /oauth/instagram/start is 503.
+      - key: META_APP_ID
+        sync: false
+      - key: META_APP_SECRET
+        sync: false
+      - key: META_API_VERSION
+        value: v21.0
+      # --- Public URL (fill in AFTER the first deploy) ---
+      # The service's real https address, e.g. https://ig-bridge-backend.onrender.com
+      # The OAuth redirect URI is built from this and must match the Meta
+      # App's registered redirect URI exactly.
+      - key: BACKEND_PUBLIC_URL
+        sync: false
+      # --- Temp media storage (local disk, single instance) ---
+      - key: MEDIA_STORAGE
+        value: local
+      - key: MEDIA_TTL_HOURS
+        value: "24"

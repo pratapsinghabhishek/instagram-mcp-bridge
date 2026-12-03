@@ -1,0 +1,219 @@
+/**
+ * server.test.js — full end-to-end test with a FAKE Meta server.
+ * No real network, no real token, no real Instagram call.
+ *
+ * Flow covered: /health -> OAuth start (302) -> callback (200 page, token
+ * delivered to a fake local listener) -> replay rejected -> /media/ticket
+ * -> PUT upload -> GET serve -> DELETE -> /stats/download -> /stats/downloads.
+ * Also asserts the fake long-lived token appears NOWHERE in the DB file
+ * and NOWHERE in any log line.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Env BEFORE importing the server (config is read at import time).
+process.env.META_APP_ID = "TEST_APP_ID";
+process.env.META_APP_SECRET = "TEST_APP_SECRET";
+process.env.BACKEND_PUBLIC_URL = "http://127.0.0.1:0"; // replaced per-test below
+
+const { createApp, config } = await import("../src/server.js");
+const { openDb } = await import("../src/db.js");
+const { LocalFilesystemStorage } = await import("../src/storage.js");
+
+const FAKE_LONG_TOKEN = "LONG_LIVED_TOKEN_XYZ_12345";
+
+/** Fake Meta: answers the exact three Graph calls the backend makes. */
+function startFakeMeta() {
+  return new Promise((resolvePromise) => {
+    const server = createServer((req, res) => {
+      const u = new URL(req.url, "http://fake.meta");
+      const json = (code, obj) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(obj));
+      };
+      if (u.pathname === "/v21.0/oauth/access_token" && u.searchParams.get("grant_type") === "fb_exchange_token") {
+        return json(200, { access_token: FAKE_LONG_TOKEN, expires_in: 5184000 });
+      }
+      if (u.pathname === "/v21.0/oauth/access_token") {
+        if (u.searchParams.get("code") !== "AUTHCODE123") return json(400, { error: { message: "bad code", code: 190 } });
+        return json(200, { access_token: "SHORT_FAKE", expires_in: 3600 });
+      }
+      if (u.pathname === "/v21.0/me/accounts") {
+        return json(200, { data: [{ id: "111", name: "Test Page", instagram_business_account: { id: "999888777", username: "stud.playz" } }] });
+      }
+      return json(404, { error: { message: "not mocked" } });
+    });
+    server.listen(0, "127.0.0.1", () => resolvePromise(server));
+  });
+}
+
+/** Fake local installer listener: records what the callback page would POST. */
+function startFakeLocalListener(expectedDeliveryToken) {
+  return new Promise((resolvePromise) => {
+    const received = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        if (req.method === "POST" && req.url === "/oauth-result") {
+          const data = JSON.parse(body);
+          received.push(data);
+          if (data.deliveryToken !== expectedDeliveryToken) {
+            res.writeHead(403);
+            return res.end("bad delivery token");
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ ok: true }));
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resolvePromise({ server, received }));
+  });
+}
+
+function fakeMp4(size = 1024) {
+  const buf = Buffer.alloc(size);
+  buf.write("ftyp", 4, "latin1");
+  buf.write("isom", 8, "latin1");
+  return buf;
+}
+
+test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats", async (t) => {
+  const meta = await startFakeMeta();
+  const metaPort = meta.address().port;
+  // Point the backend at the fake Meta (test-only env override).
+  config.graphBase = `http://127.0.0.1:${metaPort}`;
+  config.oauthBase = `http://127.0.0.1:${metaPort}`;
+  t.after(() => meta.close());
+
+  const dir = mkdtempSync(join(tmpdir(), "ig-bridge-e2e-"));
+  const dbPath = join(dir, "test.db");
+  const db = openDb(dbPath);
+  const storage = new LocalFilesystemStorage({ dir: join(dir, "media"), publicBaseUrl: "http://127.0.0.1:0/media" });
+  await storage.init();
+
+  const logs = [];
+  const { handler } = createApp({ db, storage, logger: (level, msg, metaInfo) => logs.push(`${level} ${msg} ${JSON.stringify(metaInfo ?? {})}`) });
+  const app = createServer(handler);
+  await new Promise((r) => app.listen(0, "127.0.0.1", r));
+  const port = app.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  // The callback page's public_url is built from config — point it at this server.
+  config.publicUrl = base;
+  storage.publicBaseUrl = `${base}/media`;
+  t.after(() => {
+    app.close();
+    db.close();
+  });
+
+  const local = await startFakeLocalListener("DELIV-TOKEN-1");
+  const localPort = local.server.address().port;
+  t.after(() => local.server.close());
+
+  // 1. Health
+  let res = await fetch(`${base}/health`);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).status, "ok");
+
+  // 2. OAuth start — must redirect to the (fake) Meta dialog.
+  const returnTo = `http://127.0.0.1:${localPort}/oauth-result`;
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-TOKEN-1`, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  const location = res.headers.get("location");
+  assert.ok(location.includes("/v21.0/dialog/oauth"));
+  assert.ok(location.includes("instagram_content_publish"));
+  const metaState = new URL(location).searchParams.get("state");
+  assert.ok(metaState.includes(".")); // state.deliveryToken
+
+  // 3. Callback from Meta — page embeds the result for the browser to deliver.
+  res = await fetch(`${base}/oauth/instagram/callback?code=AUTHCODE123&state=${encodeURIComponent(metaState)}`);
+  assert.equal(res.status, 200);
+  const page = await res.text();
+  const m = page.match(/window\.__OAUTH_RESULT__ = (\{.*?\});/s);
+  assert.ok(m, "callback page must embed the result");
+  const result = JSON.parse(m[1]);
+  assert.equal(result.igUserId, "999888777");
+  assert.equal(result.igUsername, "stud.playz");
+  assert.equal(result.accessToken, FAKE_LONG_TOKEN);
+  assert.equal(result.deliveryToken, "DELIV-TOKEN-1");
+
+  // 4. Simulate the browser: POST the result to the local listener.
+  res = await fetch(returnTo, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(local.received.length, 1);
+  assert.equal(local.received[0].accessToken, FAKE_LONG_TOKEN);
+
+  // 5. Replay the SAME callback URL — must fail (state is single-use).
+  res = await fetch(`${base}/oauth/instagram/callback?code=AUTHCODE123&state=${encodeURIComponent(metaState)}`);
+  assert.equal(res.status, 400);
+
+  // 6. The token must appear NOWHERE in the DB file and NOWHERE in logs.
+  const dbBytes = readFileSync(dbPath).toString("latin1");
+  assert.ok(!dbBytes.includes(FAKE_LONG_TOKEN), "token leaked into the database file");
+  assert.ok(!logs.join("\n").includes(FAKE_LONG_TOKEN), "token leaked into logs");
+
+  // 7. Upload ticket from the delivery token.
+  res = await fetch(`${base}/media/ticket`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delivery_token: "DELIV-TOKEN-1" }),
+  });
+  assert.equal(res.status, 201);
+  const { upload_ticket } = await res.json();
+  assert.ok(upload_ticket);
+
+  // 8. Upload without a ticket -> 401.
+  res = await fetch(`${base}/media/upload`, { method: "PUT", headers: { "Content-Type": "video/mp4" }, body: fakeMp4() });
+  assert.equal(res.status, 401);
+
+  // 9. Upload with the ticket -> 201 + public URL.
+  res = await fetch(`${base}/media/upload`, {
+    method: "PUT",
+    headers: { "Content-Type": "video/mp4", "X-Upload-Ticket": upload_ticket },
+    body: fakeMp4(2048),
+  });
+  assert.equal(res.status, 201);
+  const up = await res.json();
+  assert.match(up.media_id, /\.mp4$/);
+  assert.equal(up.public_url, `${base}/media/${up.media_id}`);
+  assert.ok(up.delete_token);
+
+  // 10. Serve the file back — bytes must match.
+  res = await fetch(up.public_url);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "video/mp4");
+  assert.equal((await res.arrayBuffer()).byteLength, 2048);
+
+  // 11. Delete with the wrong token -> 403; with the right one -> 200.
+  res = await fetch(`${base}/media/${up.media_id}`, { method: "DELETE", headers: { "X-Delete-Token": "wrong" } });
+  assert.equal(res.status, 403);
+  res = await fetch(`${base}/media/${up.media_id}`, { method: "DELETE", headers: { "X-Delete-Token": up.delete_token } });
+  assert.equal(res.status, 200);
+  res = await fetch(up.public_url);
+  assert.equal(res.status, 404);
+
+  // 12. Anonymous download stats — totals only, no per-user data.
+  res = await fetch(`${base}/stats/download`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ os: "windows", version: "1.0.0" }),
+  });
+  assert.equal(res.status, 201);
+  res = await fetch(`${base}/stats/downloads`);
+  const stats = await res.json();
+  assert.equal(stats.totals.find((r) => r.os === "windows")?.count, 1);
+
+  // 13. Bad return_to is refused at /start (tokens never leave loopback).
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent("https://evil.example.com/steal")}`);
+  assert.equal(res.status, 400);
+});

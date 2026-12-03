@@ -1,0 +1,176 @@
+/**
+ * validate.ts — every v1 rule, enforced BEFORE any Instagram call.
+ * Limits (Instagram Graph API, verified Dec 2026):
+ *  - Reel / video: < 100 MB, < 90 seconds, vertical 9:16, 1080x1920 preferred
+ *  - Image: < 100 MB, JPEG/PNG/WebP
+ *  - Caption (incl. hashtags): <= 2,200 characters
+ *  - Video needs a cover image
+ *
+ * Duration / resolution need ffprobe. If ffprobe is not installed the
+ * check is skipped with a warning (the bridge says so in the result)
+ * — it never silently pretends the check passed.
+ */
+import { statSync, existsSync } from "node:fs";
+import { extname, basename } from "node:path";
+import { execFileSync } from "node:child_process";
+
+export const MAX_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
+export const MAX_REEL_SECONDS = 90;
+export const MAX_CAPTION_CHARS = 2200;
+
+export interface ValidationResult {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+  info: Record<string, unknown>;
+}
+
+function probeMedia(file: string): { duration?: number; width?: number; height?: number } {
+  try {
+    const out = execFileSync(
+      "ffprobe",
+      ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file],
+      { encoding: "utf-8", timeout: 15_000 },
+    );
+    const j = JSON.parse(out) as {
+      format?: { duration?: string };
+      streams?: Array<{ width?: number; height?: number; codec_type?: string }>;
+    };
+    const video = j.streams?.find((s) => s.codec_type === "video");
+    return {
+      duration: j.format?.duration ? Number(j.format.duration) : undefined,
+      width: video?.width,
+      height: video?.height,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function isUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+/**
+ * File extension, ignoring any query string / fragment.
+ * Public media URLs are often signed (S3 presigned, R2, Cloudinary…),
+ * e.g. https://…/video.mp4?X-Amz-Signature=abc — extname() on the raw
+ * string returns ".mp4?X-Amz-Signature=abc" and wrongly rejects it.
+ */
+export function extOf(pathOrUrl: string): string {
+  if (isUrl(pathOrUrl)) {
+    try {
+      return extname(new URL(pathOrUrl).pathname).toLowerCase();
+    } catch {
+      return extname(pathOrUrl.split(/[?#]/)[0]).toLowerCase();
+    }
+  }
+  return extname(pathOrUrl).toLowerCase();
+}
+
+export function checkFileExists(pathOrUrl: string, label: string): ValidationResult {
+  const r: ValidationResult = { ok: true, errors: [], warnings: [], info: {} };
+  if (isUrl(pathOrUrl)) {
+    r.info[`${label}_url`] = pathOrUrl;
+    r.warnings.push(`${label} is a URL — the bridge cannot check its size/duration locally; Instagram will reject it if it is over the limits.`);
+    return r;
+  }
+  if (!existsSync(pathOrUrl)) {
+    r.ok = false;
+    r.errors.push(`${label} not found: ${pathOrUrl}`);
+    return r;
+  }
+  const size = statSync(pathOrUrl).size;
+  r.info[`${label}_bytes`] = size;
+  r.info[`${label}_file`] = basename(pathOrUrl);
+  if (size >= MAX_FILE_BYTES) {
+    r.ok = false;
+    r.errors.push(`${label} is ${(size / 1024 / 1024).toFixed(1)} MB — Instagram limit is under 100 MB.`);
+  }
+  return r;
+}
+
+export function checkVideo(file: string, opts: { requireCover?: boolean } = {}): ValidationResult {
+  const r = checkFileExists(file, "video");
+  if (!r.ok) return r;
+  const ext = extOf(file);
+  if (![".mp4", ".mov"].includes(ext)) {
+    r.ok = false;
+    r.errors.push(`Video must be MP4 or MOV, got "${ext}".`);
+  }
+  if (!isUrl(file)) {
+    const probe = probeMedia(file);
+    if (probe.duration !== undefined) {
+      r.info.duration_seconds = Number(probe.duration.toFixed(2));
+      if (probe.duration >= MAX_REEL_SECONDS) {
+        r.ok = false;
+        r.errors.push(
+          `Video is ${probe.duration.toFixed(1)}s — Instagram API Reels are limited to under 90 seconds. ` +
+            `Post a shorter cut, or post this one from the Instagram app (app allows up to 3 min).`,
+        );
+      }
+    } else {
+      r.warnings.push("ffprobe not found — duration could not be checked locally. Install ffmpeg/ffprobe to enforce the 90-second check, and keep the video under 90s.");
+    }
+    if (probe.width && probe.height) {
+      r.info.width = probe.width;
+      r.info.height = probe.height;
+      if (!(probe.width === 1080 && probe.height === 1920)) {
+        r.warnings.push(`Video is ${probe.width}x${probe.height}, not 1080x1920 — Instagram prefers vertical 9:16 at 1080x1920.`);
+      }
+    }
+  }
+  return r;
+}
+
+export function checkImage(file: string): ValidationResult {
+  const r = checkFileExists(file, "image");
+  if (!r.ok) return r;
+  const ext = extOf(file);
+  if (![".jpg", ".jpeg", ".png", ".webp"].includes(ext)) {
+    r.ok = false;
+    r.errors.push(`Image must be JPEG, PNG or WebP, got "${ext}".`);
+  }
+  return r;
+}
+
+export function checkCaption(caption: string, hashtags: string[] = []): ValidationResult {
+  const r: ValidationResult = { ok: true, errors: [], warnings: [], info: {} };
+  const tags = hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`));
+  const full = [caption.trim(), tags.join(" ")].filter(Boolean).join("\n\n");
+  r.info.caption_chars = full.length;
+  r.info.hashtag_count = tags.length;
+  if (full.length > MAX_CAPTION_CHARS) {
+    r.ok = false;
+    r.errors.push(`Caption + hashtags is ${full.length} characters — Instagram limit is ${MAX_CAPTION_CHARS}. Shorten it by ${full.length - MAX_CAPTION_CHARS} characters.`);
+  }
+  if (tags.length > 30) r.warnings.push(`Instagram allows up to 30 hashtags; you gave ${tags.length}.`);
+  return r;
+}
+
+export function checkPublishAt(publishAt: string): ValidationResult {
+  const r: ValidationResult = { ok: true, errors: [], warnings: [], info: {} };
+  const d = new Date(publishAt);
+  if (Number.isNaN(d.getTime())) {
+    r.ok = false;
+    r.errors.push(`publish_at is not a valid date/time: "${publishAt}". Use RFC 3339, e.g. 2026-12-04T08:30:00+05:30.`);
+    return r;
+  }
+  if (d.getTime() <= Date.now()) {
+    r.ok = false;
+    r.errors.push(`publish_at ${publishAt} is in the past. Schedule a future time.`);
+  }
+  r.info.publish_at = d.toISOString();
+  return r;
+}
+
+export function mergeResults(...results: ValidationResult[]): ValidationResult {
+  const out: ValidationResult = { ok: true, errors: [], warnings: [], info: {} };
+  for (const r of results) {
+    if (!r.ok) out.ok = false;
+    out.errors.push(...r.errors);
+    out.warnings.push(...r.warnings);
+    Object.assign(out.info, r.info);
+  }
+  return out;
+}

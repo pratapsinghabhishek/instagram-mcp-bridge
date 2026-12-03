@@ -1,0 +1,410 @@
+#!/usr/bin/env node
+/**
+ * server.js — Instagram MCP Bridge backend. Zero runtime dependencies in
+ * the local (SQLite) path; the hosted (Postgres) path needs `pg` — see
+ * src/dbAdapter.js, which picks the backend from DATABASE_URL.
+ *
+ * What it does:
+ *   GET  /health                    liveness probe (no secrets in the reply)
+ *   GET  /                         endpoint index (JSON)
+ *   GET  /oauth/instagram/start    begin one-click Instagram OAuth
+ *   GET  /oauth/instagram/callback Meta redirects here with ?code&state
+ *   POST /media/ticket             trade a delivery token for an upload ticket
+ *   PUT  /media/upload             temp-upload a video/image (ticket required)
+ *   GET  /media/:id                serve a temp file (local storage only)
+ *   DELETE /media/:id              delete a temp file (delete_token required)
+ *   POST /stats/download           anonymous installer-download count
+ *   GET  /stats/downloads          public aggregate download totals
+ *
+ * What it NEVER does: store an Instagram access token, log a token, accept
+ * a non-loopback OAuth return URL, or serve a file type outside mp4/mov/
+ * jpg/png/webp. See backend/README.md for the full contract.
+ *
+ * Run:  cp .env.example .env   (fill in META_APP_ID / META_APP_SECRET)
+ *       node src/server.js     (or: npm start)
+ * Env:  see .env.example — PORT, HOST, BACKEND_PUBLIC_URL, DB_PATH, ...
+ */
+import { createServer } from "node:http";
+import { readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  openDatabase,
+  closeDatabase,
+  isPostgres,
+  createOAuthState,
+  consumeOAuthState,
+  completeOAuthState,
+  findCompletedStateByDeliveryToken,
+  recordDownload,
+  downloadStats,
+  purgeExpired,
+} from "./dbAdapter.js";
+import { randomToken, hashToken, hashEquals, scrub, isLoopbackUrl, securityHeaders, RateLimiter } from "./security.js";
+import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, OAUTH_SCOPES } from "./oauth.js";
+import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
+import { createStorageFromEnv } from "./storage.js";
+
+// ---------------------------------------------------------------------------
+// Config — minimal .env loader (same style as the local bridge's config.ts)
+// ---------------------------------------------------------------------------
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+function loadDotEnv() {
+  const p = join(ROOT, ".env");
+  if (!existsSync(p)) return;
+  for (const line of readFileSync(p, "utf-8").split("\n")) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, "");
+  }
+}
+loadDotEnv();
+
+export const config = {
+  port: Number(process.env.PORT || 3000),
+  host: process.env.HOST || "127.0.0.1",
+  publicUrl: (process.env.BACKEND_PUBLIC_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, ""),
+  trustProxy: (process.env.TRUST_PROXY || "false").toLowerCase() === "true",
+  metaAppId: process.env.META_APP_ID || "",
+  metaAppSecret: process.env.META_APP_SECRET || "",
+  apiVersion: process.env.META_API_VERSION || "v21.0",
+  graphBase: process.env.META_GRAPH_BASE || "https://graph.facebook.com",
+  oauthBase: process.env.META_OAUTH_BASE || "https://www.facebook.com",
+  dbPath: process.env.DB_PATH || join(ROOT, "data", "bridge.db"),
+  // Hosted Postgres (Neon): when DATABASE_URL is set, dbAdapter.js uses
+  // the pg adapter instead of SQLite. DB_PATH is then ignored.
+  databaseUrl: process.env.DATABASE_URL || "",
+  mediaTtlMs: Number(process.env.MEDIA_TTL_HOURS || 24) * 60 * 60 * 1000,
+};
+
+export function log(level, msg, meta) {
+  const line = `[${new Date().toISOString()}] ${level} ${scrub(msg)}${meta ? " " + scrub(JSON.stringify(meta)) : ""}`;
+  if (level === "ERROR") console.error(line);
+  else console.log(line);
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+function sendJson(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, { ...securityHeaders(), "Content-Type": "application/json" });
+  res.end(body);
+}
+
+function sendHtml(res, status, html) {
+  res.writeHead(status, { ...securityHeaders(), "Content-Type": "text/html; charset=utf-8" });
+  res.end(html);
+}
+
+function readJsonBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        req.destroy();
+        rejectPromise(new Error("body_too_big"));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) return resolvePromise({});
+      try {
+        resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        rejectPromise(new Error("invalid_json"));
+      }
+    });
+    req.on("error", rejectPromise);
+  });
+}
+
+function clientIp(req) {
+  if (config.trustProxy) {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string") return forwarded.split(",")[0].trim();
+  }
+  return req.socket.remoteAddress || "unknown";
+}
+
+// ---------------------------------------------------------------------------
+// App factory — so tests can boot the server on an ephemeral port with a
+// fake Meta server, without touching the real one.
+// ---------------------------------------------------------------------------
+
+export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
+  const limiter = new RateLimiter();
+  const limits = {
+    oauthStart: { capacity: 30, refill: 30 / 3600 }, // 30/hour per IP
+    oauthCallback: { capacity: 60, refill: 60 / 3600 },
+    ticket: { capacity: 20, refill: 20 / 3600 },
+    upload: { capacity: 10, refill: 10 / 3600 }, // 10 uploads/hour per IP
+    download: { capacity: 60, refill: 60 / 3600 },
+    general: { capacity: 120, refill: 120 / 60 }, // 120/min per IP
+  };
+
+  function rateLimited(req, res, rule) {
+    const key = `${rule}:${clientIp(req)}`;
+    const l = limits[rule];
+    if (!limiter.allow(key, l.capacity, l.refill)) {
+      sendJson(res, 429, { error: "rate_limited", message: "Too many requests — wait a bit and try again." });
+      return true;
+    }
+    return false;
+  }
+
+  async function handler(req, res) {
+    const u = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
+    const path = u.pathname;
+    const method = req.method;
+    try {
+      // --- Public index / health -------------------------------------------
+      if (method === "GET" && path === "/health") {
+        if (rateLimited(req, res, "general")) return;
+        return sendJson(res, 200, { status: "ok", version: "1.0.0", storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite" });
+      }
+      if (method === "GET" && path === "/") {
+        if (rateLimited(req, res, "general")) return;
+        return sendJson(res, 200, {
+          service: "instagram-mcp-bridge-backend",
+          version: "1.0.0",
+          docs: "backend/README.md",
+          endpoints: [
+            "GET /health",
+            "GET /oauth/instagram/start?return_to=http://127.0.0.1:8791/oauth-result",
+            "GET /oauth/instagram/callback",
+            "POST /media/ticket",
+            "PUT /media/upload",
+            "GET /media/:id",
+            "DELETE /media/:id",
+            "POST /stats/download",
+            "GET /stats/downloads",
+          ],
+        });
+      }
+
+      // --- OAuth: start -----------------------------------------------------
+      if (method === "GET" && path === "/oauth/instagram/start") {
+        if (rateLimited(req, res, "oauthStart")) return;
+        if (!config.metaAppId || !config.metaAppSecret) {
+          return sendJson(res, 503, {
+            error: "oauth_not_configured",
+            message: "META_APP_ID / META_APP_SECRET are not set on this backend. Create a Meta App first (see backend/README.md 'Meta App settings'), then set the env vars and restart.",
+          });
+        }
+        const returnTo = u.searchParams.get("return_to") || "";
+        const deliveryToken = u.searchParams.get("delivery_token") || randomToken(32);
+        if (!isLoopbackUrl(returnTo)) {
+          return sendJson(res, 400, {
+            error: "bad_return_to",
+            message: "return_to must be a loopback URL on the user's own PC (http://127.0.0.1:<port>/... or http://localhost:<port>/...). Tokens are never sent anywhere else.",
+          });
+        }
+        const state = randomToken(32);
+        await createOAuthState(db, { state, deliveryToken, returnTo });
+        // The delivery token is stored ONLY as a hash, so the callback page
+        // could not know it later. Meta returns `state` verbatim, so the
+        // token travels as the second half of the state value — the callback
+        // splits it out and verifies it against the stored hash. Meta sees
+        // a random bearer for a loopback POST, never an Instagram token.
+        const metaState = `${state}.${deliveryToken}`;
+        const authUrl = buildAuthUrl({
+          oauthBase: config.oauthBase,
+          appId: config.metaAppId,
+          apiVersion: config.apiVersion,
+          redirectUri: redirectUri(config.publicUrl, config.apiVersion),
+          state: metaState,
+        });
+        logger("INFO", "oauth start", { state: state.slice(0, 8) });
+        res.writeHead(302, { ...securityHeaders(), Location: authUrl });
+        return res.end();
+      }
+
+      // --- OAuth: callback from Meta ----------------------------------------
+      if (method === "GET" && path === "/oauth/instagram/callback") {
+        if (rateLimited(req, res, "oauthCallback")) return;
+        const code = u.searchParams.get("code");
+        const metaState = u.searchParams.get("state") || "";
+        const [state, deliveryToken] = metaState.split(".");
+        const metaError = u.searchParams.get("error");
+        if (metaError) {
+          return sendHtml(res, 400, `<h1>Instagram connection cancelled</h1><p>Meta said: ${escapeHtml(u.searchParams.get("error_description") || metaError)}</p><p>Close this tab and try again from the installer.</p>`);
+        }
+        if (!code || !state || !deliveryToken) {
+          return sendJson(res, 400, { error: "missing_code_or_state", message: "Meta did not return a code and state. Start again from the installer." });
+        }
+        const row = await consumeOAuthState(db, state);
+        if (!row) {
+          return sendJson(res, 400, {
+            error: "invalid_or_expired_state",
+            message: "This login link is unknown, already used, or older than 10 minutes. Start again from the installer — never reuse a callback URL.",
+          });
+        }
+        // The delivery token must match the hash stored at /start — a
+        // callback URL copied from someone else's login cannot deliver
+        // a token to this user's installer.
+        if (!hashEquals(hashToken(deliveryToken), row.delivery_token_hash)) {
+          return sendJson(res, 400, { error: "bad_delivery_token", message: "The delivery token does not match this login. Start again from the installer." });
+        }
+        let result;
+        try {
+          result = await runOAuthExchange(
+            {
+              fetchFn,
+              graphBase: config.graphBase,
+              apiVersion: config.apiVersion,
+              appId: config.metaAppId,
+              appSecret: config.metaAppSecret,
+              redirectUri: redirectUri(config.publicUrl, config.apiVersion),
+            },
+            code,
+          );
+        } catch (err) {
+          logger("ERROR", "oauth exchange failed", { message: err.message });
+          return sendJson(res, 502, { error: "meta_exchange_failed", message: `Meta refused the exchange: ${err.message}` });
+        }
+        await completeOAuthState(db, row.state, result.igUserId);
+        logger("INFO", "oauth success", { ig: result.igUsername || result.igUserId });
+        return sendHtml(res, 200, renderCallbackPage({ result, returnTo: row.return_to, deliveryToken }));
+      }
+
+      // --- Upload ticket ------------------------------------------------------
+      if (method === "POST" && path === "/media/ticket") {
+        if (rateLimited(req, res, "ticket")) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { error: "invalid_json", message: "Send JSON: { delivery_token }." });
+        }
+        const ticket = await issueUploadTicket(db, { findCompletedStateByDeliveryToken }, body.delivery_token);
+        if (!ticket) {
+          return sendJson(res, 401, { error: "bad_delivery_token", message: "Delivery token is unknown or its OAuth finished over 24h ago. Reconnect Instagram from the installer." });
+        }
+        return sendJson(res, 201, { upload_ticket: ticket.ticket, expires_at: new Date(ticket.expiresAt).toISOString(), max_uploads: ticket.maxUploads });
+      }
+
+      // --- Temp media upload / serve / delete ---------------------------------
+      if (method === "PUT" && path === "/media/upload") {
+        if (rateLimited(req, res, "upload")) return;
+        const out = await handleUpload(req, { db, storage, ttlMs: config.mediaTtlMs });
+        return sendJson(res, out.status, out.json);
+      }
+      if (method === "GET" && path.startsWith("/media/") && path.length > 7) {
+        if (rateLimited(req, res, "general")) return;
+        const out = await handleServe(req, res, { db, storage });
+        if (out.streamed) return; // response already streaming
+        return sendJson(res, out.status, out.json);
+      }
+      if (method === "DELETE" && path.startsWith("/media/") && path.length > 7) {
+        if (rateLimited(req, res, "general")) return;
+        const out = await handleDelete(req, { db, storage });
+        return sendJson(res, out.status, out.json);
+      }
+
+      // --- Anonymous download stats -------------------------------------------
+      if (method === "POST" && path === "/stats/download") {
+        if (rateLimited(req, res, "download")) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { error: "invalid_json", message: "Send JSON: { os, version }." });
+        }
+        const row = await recordDownload(db, { os: body.os, version: body.version });
+        return sendJson(res, 201, { recorded: true, ...row });
+      }
+      if (method === "GET" && path === "/stats/downloads") {
+        if (rateLimited(req, res, "general")) return;
+        return sendJson(res, 200, { totals: await downloadStats(db, 30) });
+      }
+
+      return sendJson(res, 404, { error: "not_found", message: `No route: ${method} ${path}` });
+    } catch (err) {
+      logger("ERROR", "request failed", { message: err.message, path });
+      if (!res.headersSent) sendJson(res, 500, { error: "internal_error", message: "Something went wrong on the server. Try again." });
+    }
+  }
+
+  return { handler, limiter };
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------------------------------------------------------------------------
+// Boot (only when run directly, not when imported by tests)
+// ---------------------------------------------------------------------------
+export async function startServer() {
+  let db;
+  try {
+    db = await openDatabase({ databaseUrl: config.databaseUrl, dbPath: config.dbPath });
+  } catch (err) {
+    log("ERROR", `database failed to open: ${err.message}`);
+    process.exit(1);
+  }
+  let storage;
+  try {
+    storage = createStorageFromEnv(process.env);
+  } catch (err) {
+    log("ERROR", `storage misconfigured: ${err.message}`);
+    process.exit(1);
+  }
+  storage.init().catch((err) => {
+    log("ERROR", `storage init failed: ${err.message}`);
+    process.exit(1);
+  });
+  const { handler, limiter } = createApp({ db, storage });
+  const server = createServer(handler);
+
+  // Hourly housekeeping: purge expired DB rows, delete expired media files,
+  // and prune idle rate-limiter buckets so the in-memory map cannot grow
+  // forever (one entry per IP seen — added in the 2026-12-03 security audit).
+  const sweep = async () => {
+    try {
+      limiter.prune();
+      const purged = await purgeExpired(db);
+      const swept = await sweepExpired(db, storage);
+      if (purged.states + purged.tickets + swept.deleted > 0) {
+        log("INFO", "sweep done", { ...purged, mediaDeleted: swept.deleted });
+      }
+    } catch (err) {
+      log("ERROR", "sweep failed", { message: err.message });
+    }
+  };
+  const sweepTimer = setInterval(sweep, 60 * 60 * 1000);
+  sweepTimer.unref();
+
+  server.listen(config.port, config.host, () => {
+    log("INFO", `backend listening on http://${config.host}:${config.port} (public URL ${config.publicUrl})`);
+    log("INFO", `database: ${isPostgres ? "postgres" : "sqlite"}`);
+    if (!config.metaAppId || !config.metaAppSecret) {
+      log("WARN", "META_APP_ID / META_APP_SECRET are NOT set — /oauth/instagram/start will answer 503 until they are. See backend/README.md.");
+    }
+    if (!config.publicUrl.startsWith("https://")) {
+      log("WARN", "BACKEND_PUBLIC_URL is not https — fine for local dev, NOT for production. Set an https public URL before deploying.");
+    }
+  });
+
+  const shutdown = () => {
+    log("INFO", "shutting down");
+    clearInterval(sweepTimer);
+    server.close(async () => {
+      try {
+        await closeDatabase(db);
+      } catch {}
+      process.exit(0);
+    });
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  return { server, db, storage };
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) startServer();
