@@ -139,6 +139,20 @@ login, which delivers its token straight to this PC. There is no tool
 that adds an account with a pasted token — never paste a token in
 chat, and never send one to the AI.
 
+How a second account gets added, in practice: connect it once with
+the one-click Instagram login on the installer website. The installer
+opens the login, you approve on Meta, and the bridge saves the new
+account itself — you never edit a file. If that account was already
+connected before, reconnecting just refreshes its token. Your
+previous default account stays the default unless you ask your AI
+to change it.
+
+Token expiry: `list_accounts` shows how many days each token has
+left, and warns when one expires within 7 days (or has already
+expired) so you can reconnect in time. An account from the old
+single-account setup shows unknown expiry — the bridge never
+guesses a number.
+
 ## Install — for normal users (one click, no commands)
 
 **You do NOT need to run any `npm` or `node` command.** That is only

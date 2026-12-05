@@ -91,6 +91,10 @@ test("runOAuthExchange runs all three steps in order", async () => {
   const out = await runOAuthExchange({ ...DEPS, fetchFn }, "CODE");
   assert.equal(out.accessToken, "LONG");
   assert.equal(out.igUserId, "123");
+  assert.equal(out.expiresIn, 5184000);
+  // Absolute expiry so the local listener can store it without clock maths.
+  assert.equal(typeof out.expiresAt, "number");
+  assert.ok(Math.abs(out.expiresAt - (Date.now() + 5184000 * 1000)) < 5000);
   assert.ok(seen[0].includes("oauth/access_token") && !seen[0].includes("fb_exchange_token"));
   assert.ok(seen[1].includes("fb_exchange_token"));
   assert.ok(seen[2].includes("/me/accounts"));
@@ -107,4 +111,19 @@ test("callback page embeds the result once and escapes script-breaking input", (
   assert.ok(!withoutFirst.includes("</script><script>alert(1)"));
   assert.ok(html.includes("\\u003c/script\\u003e"));
   assert.ok(html.includes("http://127.0.0.1:8791/oauth-result"));
+  // The page POSTs username + absolute expiry to the local listener.
+  assert.ok(html.includes("igUsername"));
+  assert.ok(html.includes("expiresAt"));
+});
+
+test("runOAuthExchange: no expiry from Meta -> expiresAt is null", async () => {
+  const fetchFn = async (url) => {
+    if (url.includes("grant_type=fb_exchange_token")) return { ok: true, status: 200, json: async () => ({ access_token: "LONG" }) };
+    if (url.includes("oauth/access_token")) return { ok: true, status: 200, json: async () => ({ access_token: "SHORT" }) };
+    if (url.includes("/me/accounts")) return { ok: true, status: 200, json: async () => ({ data: [{ id: "2", name: "P", instagram_business_account: { id: "123", username: "u" } }] }) };
+    return { ok: false, status: 404, json: async () => ({ error: { message: "?" } }) };
+  };
+  const out = await runOAuthExchange({ ...DEPS, fetchFn }, "CODE");
+  assert.equal(out.expiresIn, null);
+  assert.equal(out.expiresAt, null);
 });

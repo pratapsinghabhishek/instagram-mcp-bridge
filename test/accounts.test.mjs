@@ -200,7 +200,7 @@ test("backward compat: .env single account appears as default 'default'", async 
     const { payload, raw } = await b.client.call("list_accounts", {});
     assert.equal(payload.ok, true);
     assert.equal(payload.count, 1);
-    assert.deepEqual(payload.accounts, [{ id: "default", username: "default", is_default: true }]);
+    assert.deepEqual(payload.accounts, [{ id: "default", username: "default", is_default: true, token_expires_in_days: null, token_expires_soon: false }]);
     assert.equal(payload.default_account_id, "default");
     assertNoSecrets(raw);
   } finally {
@@ -231,8 +231,8 @@ test("multi-account: list_accounts shows both, default is stud-playz, no secrets
     assert.equal(payload.ok, true);
     assert.equal(payload.count, 2);
     assert.deepEqual(payload.accounts, [
-      { id: "stud-playz", username: "stud.playz", is_default: true },
-      { id: "builderji", username: "w.builderji", is_default: false },
+      { id: "stud-playz", username: "stud.playz", is_default: true, token_expires_in_days: null, token_expires_soon: false },
+      { id: "builderji", username: "w.builderji", is_default: false, token_expires_in_days: null, token_expires_soon: false },
     ]);
     assert.equal(payload.default_account_id, "stud-playz");
     assertNoSecrets(raw);
@@ -342,7 +342,7 @@ test("confirm gate: confirm=true persists the new default and keeps other config
     const list = await b.client.call("list_accounts", {});
     assert.deepEqual(
       list.payload.accounts.find((a) => a.id === "builderji"),
-      { id: "builderji", username: "w.builderji", is_default: true },
+      { id: "builderji", username: "w.builderji", is_default: true, token_expires_in_days: null, token_expires_soon: false },
     );
     const reel = await b.client.call("post_reel", REEL_ARGS);
     assert.deepEqual(reel.payload.account, { id: "builderji", username: "w.builderji" });
@@ -428,5 +428,54 @@ test("HTTP dry-run mode still starts with accounts configured (warning only)", a
     if (proc.exitCode === null) proc.kill("SIGTERM");
     await waitExit(proc);
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("token expiry: list_accounts reports days remaining, flags soon/expired, unknown stays null", async () => {
+  const now = Date.now();
+  const cfg = {
+    startup_mode: "on_demand",
+    accounts: [
+      { id: "fresh", username: "fresh.acct", ig_user_id: FAKE.aId, ig_access_token: FAKE.aToken, token_expires_at: now + 30 * 86_400_000 + 3_600_000 },
+      { id: "soon", username: "soon.acct", ig_user_id: FAKE.bId, ig_access_token: FAKE.bToken, token_expires_at: now + 3 * 86_400_000 + 3_600_000 },
+      { id: "gone", username: "gone.acct", ig_user_id: "17841430973556003", ig_access_token: "EAA_FAKE_TOKEN_GONE_zzz000", token_expires_at: now - 86_400_000 + 3_600_000 },
+    ],
+    default_account_id: "fresh",
+  };
+  const b = await startBridge({ configJson: cfg });
+  try {
+    const { payload, raw } = await b.client.call("list_accounts", {});
+    assert.equal(payload.ok, true);
+    const fresh = payload.accounts.find((a) => a.id === "fresh");
+    assert.equal(fresh.token_expires_in_days, 30);
+    assert.equal(fresh.token_expires_soon, false);
+    const soon = payload.accounts.find((a) => a.id === "soon");
+    assert.equal(soon.token_expires_in_days, 3);
+    assert.equal(soon.token_expires_soon, true);
+    const gone = payload.accounts.find((a) => a.id === "gone");
+    assert.equal(gone.token_expires_in_days, -1);
+    assert.equal(gone.token_expires_soon, true);
+    // The note warns the AI about the soon + expired accounts by name.
+    assert.match(payload.note, /@soon\.acct.*expires in 3 days/);
+    assert.match(payload.note, /@gone\.acct.*EXPIRED/);
+    assert.ok(!raw.includes(FAKE.aToken) && !raw.includes(FAKE.bToken), "no token in list_accounts output");
+  } finally {
+    await b.stop();
+  }
+});
+
+test("token expiry: legacy .env account reports unknown expiry, never a fake number", async () => {
+  const b = await startBridge({
+    configJson: { startup_mode: "on_demand" },
+    env: { IG_USER_ID: FAKE.legacyId, IG_ACCESS_TOKEN: FAKE.legacyToken },
+  });
+  try {
+    const { payload } = await b.client.call("list_accounts", {});
+    const only = payload.accounts[0];
+    assert.equal(only.token_expires_in_days, null);
+    assert.equal(only.token_expires_soon, false);
+    assert.ok(!payload.note.includes("expires"), "no expiry warning for unknown expiry");
+  } finally {
+    await b.stop();
   }
 });

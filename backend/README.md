@@ -102,6 +102,14 @@ A reference listener is included: `src/local-callback-listener.js`
 (zero-dep, loopback only, exits after one delivery). The real installer
 embeds equivalent logic.
 
+The listener saves each connected account into the bridge's
+`config.json` (`accounts` list + `default_account_id`, file mode
+0600). A reconnect updates the stored token in place; a first-ever
+account is also written to `.env` for backward compatibility, and
+a legacy single `.env` account is migrated into the list on first
+use. It accepts `--config <path>` (or `BRIDGE_CONFIG_PATH`) to say
+where `config.json` lives. It never logs a token.
+
 ### Temp media uploads
 
 1. The bridge asks the backend for an upload ticket (after OAuth).

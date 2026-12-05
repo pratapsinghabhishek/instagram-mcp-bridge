@@ -146,6 +146,9 @@ export async function runOAuthExchange(deps, code) {
     pageName: ig.pageName,
     accessToken: long.accessToken,
     expiresIn: long.expiresIn,
+    // Absolute expiry (epoch ms) so the local listener can store it
+    // without clock maths of its own. Null when Meta gave no expiry.
+    expiresAt: long.expiresIn ? Date.now() + long.expiresIn * 1000 : null,
   };
 }
 
@@ -183,7 +186,7 @@ window.__OAUTH_RESULT__ = ${safePayload};
   fetch(${JSON.stringify(returnTo).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")}, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn })
+    body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn, expiresAt: result.expiresAt ?? null })
   }).then(function (r) {
     if (!r.ok) throw new Error('installer answered ' + r.status);
     status.textContent = 'Connected as @' + (result.igUsername || result.igUserId) + '.';

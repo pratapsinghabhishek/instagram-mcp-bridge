@@ -483,13 +483,27 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
 
   server.tool(
     "list_accounts",
-    "List the Instagram accounts this bridge can post to (id, username, which one is the default). " +
+    "List the Instagram accounts this bridge can post to (id, username, which one is the default, and how many days each token has left). " +
       "Read-only. Tokens and full Instagram user ids are NEVER shown here — only the short id and username. " +
+      "A token expiring within 7 days is flagged so you can warn the user to reconnect in time; an account with unknown expiry (old single-account setup) shows null, never a guessed number. " +
       "Use the id (or username) from this list as the 'account' on a post, or in set_default_account to change the default.",
     {},
     async () => {
       ctx.poke();
       const accounts = listAccountsPublic();
+      const expiring = accounts.filter((a) => a.token_expires_soon);
+      const expiryWarning =
+        expiring.length === 0
+          ? ""
+          : " Warning: " +
+            expiring
+              .map((a) =>
+                a.token_expires_in_days !== null && a.token_expires_in_days < 0
+                  ? `@${a.username}'s Instagram token has EXPIRED — posts from that account will fail until it is reconnected`
+                  : `@${a.username}'s Instagram token expires in ${a.token_expires_in_days} day${a.token_expires_in_days === 1 ? "" : "s"} — tell the user to reconnect it soon with the one-click Instagram login`,
+              )
+              .join("; ") +
+            ".";
       return ok({
         ok: true,
         accounts,
@@ -498,7 +512,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         note:
           accounts.length === 0
             ? "No Instagram account is connected yet. Connect one with the one-click Instagram login (the installer website walks through it), or set IG_USER_ID and IG_ACCESS_TOKEN in .env for a single account."
-            : "A post goes to the default account unless you pass 'account' on that one call. Nothing is ever posted to more than one account at once.",
+            : "A post goes to the default account unless you pass 'account' on that one call. Nothing is ever posted to more than one account at once." + expiryWarning,
       });
     },
   );

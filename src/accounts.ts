@@ -22,9 +22,17 @@
  *
  * How a second account gets IN here: ONLY via the OAuth flow, which
  * delivers the token to the local installer on loopback (see
- * backend/src/local-callback-listener.js). That is a separate
- * follow-up — there is deliberately no add-account tool here, because
- * a token-accepting tool would let tokens be pasted in chat.
+ * backend/src/local-callback-listener.js) — the listener APPENDS the
+ * new account to the `accounts` list in config.json (migrating a
+ * legacy single .env account first), so the user never edits a file.
+ * There is deliberately no add-account tool here, because a token-
+ * accepting tool would let tokens be pasted in chat.
+ *
+ * Token expiry: accounts added via OAuth carry `token_expires_at`
+ * (epoch ms, from Meta's expires_in). list_accounts turns it into
+ * days remaining and flags tokens expiring within 7 days, so the AI
+ * can warn the user to reconnect in time. Legacy .env accounts have
+ * no known expiry — reported as unknown, never a fake number.
  *
  * Fresh reads: config.json is read fresh on every call (like
  * startup.ts), so a default switch made by set_default_account is
@@ -42,6 +50,8 @@ export interface Account {
   username: string;
   ig_user_id: string;
   ig_access_token: string;
+  /** Epoch ms when the long-lived token expires (from Meta's expires_in). Null/unknown for legacy .env accounts. */
+  token_expires_at?: number | null;
 }
 
 /** What list_accounts returns per account — never a token, never a full IG user id. */
@@ -49,6 +59,18 @@ export interface PublicAccount {
   id: string;
   username: string;
   is_default: boolean;
+  /** Whole days until the token expires, or null when unknown (legacy .env account). Negative = already expired. */
+  token_expires_in_days: number | null;
+  /** True when the expiry is known and within 7 days (or already past) — time to reconnect. */
+  token_expires_soon: boolean;
+}
+
+/** Days remaining until a token expires, from the stored absolute expiry. */
+export function tokenExpiryInfo(account: Account): { days: number | null; soon: boolean } {
+  const at = account.token_expires_at;
+  if (typeof at !== "number" || !Number.isFinite(at)) return { days: null, soon: false };
+  const days = Math.floor((at - Date.now()) / 86_400_000);
+  return { days, soon: days <= 7 };
 }
 
 export const LEGACY_ACCOUNT_ID = "default";
@@ -96,11 +118,13 @@ export function getAccounts(): Account[] {
       username: typeof a.username === "string" && a.username.trim() ? a.username.trim() : a.id.trim(),
       ig_user_id: a.ig_user_id.trim(),
       ig_access_token: a.ig_access_token,
+      token_expires_at:
+        typeof a.token_expires_at === "number" && Number.isFinite(a.token_expires_at) ? Math.floor(a.token_expires_at) : null,
     }));
     if (list.length > 0) return list;
   }
   if (config.igUserId && config.igAccessToken) {
-    return [{ id: LEGACY_ACCOUNT_ID, username: LEGACY_ACCOUNT_ID, ig_user_id: config.igUserId, ig_access_token: config.igAccessToken }];
+    return [{ id: LEGACY_ACCOUNT_ID, username: LEGACY_ACCOUNT_ID, ig_user_id: config.igUserId, ig_access_token: config.igAccessToken, token_expires_at: null }];
   }
   return [];
 }
@@ -118,7 +142,10 @@ export function getDefaultAccountId(): string | null {
 /** Safe public view of the accounts — for list_accounts output. */
 export function listAccountsPublic(): PublicAccount[] {
   const def = getDefaultAccountId();
-  return getAccounts().map((a) => ({ id: a.id, username: a.username, is_default: a.id === def }));
+  return getAccounts().map((a) => {
+    const exp = tokenExpiryInfo(a);
+    return { id: a.id, username: a.username, is_default: a.id === def, token_expires_in_days: exp.days, token_expires_soon: exp.soon };
+  });
 }
 
 /** { id, username } only — the only account info that may appear in tool outputs. */
