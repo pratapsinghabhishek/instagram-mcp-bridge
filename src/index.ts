@@ -15,7 +15,7 @@
  *
  * Flags:
  *   --help        show usage and exit
- *   --list-tools  print the 10 tool names + descriptions, no token needed
+ *   --list-tools  print the 12 tool names + descriptions, no token needed
  *   --dry-run     force dry-run mode (no real Instagram call)
  *   --http        Streamable HTTP mode instead of stdio
  *   --port N      HTTP port (default from MCP_HTTP_PORT / 8788)

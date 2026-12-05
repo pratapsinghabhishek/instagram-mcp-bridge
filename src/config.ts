@@ -5,8 +5,28 @@
  * dry-run mode and every tool explains what is missing.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
+
+/**
+ * Folder the bridge is installed in.
+ * Normal runs: <install>/dist/*.js, so the install folder is one level up.
+ * Single-executable (Node SEA) runs: the executable IS the bridge, so its
+ * own folder is the install folder. Detected by process.execPath not being
+ * a `node` binary (a SEA exe is named after the app, e.g. bridge.exe).
+ * This is the one place that knows the difference; everything else
+ * (config.json, .env, uninstall page) resolves through bridgeDir().
+ */
+export function isSingleExecutable(): boolean {
+  const exeBase = basename(process.execPath);
+  return exeBase !== "node" && exeBase !== "node.exe";
+}
+
+export function bridgeDir(): string {
+  if (isSingleExecutable()) return dirname(process.execPath);
+  const here = dirname(fileURLToPath(import.meta.url));
+  return join(here, "..");
+}
 
 export interface BridgeConfig {
   igUserId: string;
@@ -24,8 +44,12 @@ export interface BridgeConfig {
 }
 
 function loadLocalJson(): Record<string, string> {
-  const dir = dirname(fileURLToPath(import.meta.url));
-  for (const p of [join(dir, "..", "config.json"), join(dir, "config.json")]) {
+  const candidates = [join(bridgeDir(), "config.json")];
+  if (!isSingleExecutable()) {
+    // Dev/normal layout also accepts <install>/dist/config.json.
+    candidates.push(join(dirname(fileURLToPath(import.meta.url)), "config.json"));
+  }
+  for (const p of candidates) {
     if (existsSync(p)) {
       try {
         return JSON.parse(readFileSync(p, "utf-8")) as Record<string, string>;
@@ -39,8 +63,7 @@ function loadLocalJson(): Record<string, string> {
 
 /** Minimal .env loader — no dependency, avoids pulling dotenv into the tiny bridge. */
 function loadDotEnv(): void {
-  const dir = dirname(fileURLToPath(import.meta.url));
-  const p = join(dir, "..", ".env");
+  const p = join(bridgeDir(), ".env");
   if (!existsSync(p)) return;
   for (const line of readFileSync(p, "utf-8").split("\n")) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);

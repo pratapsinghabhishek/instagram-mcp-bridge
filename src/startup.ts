@@ -40,16 +40,15 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { bridgeDir as configBridgeDir } from "./config.js";
 
 export type StartupMode = "auto_start" | "on_demand";
 export const STARTUP_MODES: StartupMode[] = ["auto_start", "on_demand"];
 export const DEFAULT_STARTUP_MODE: StartupMode = "on_demand";
 
-/** Folder the bridge is installed in (src/startup.ts -> dist/startup.js). */
+/** Folder the bridge is installed in — see src/config.ts (SEA-aware). */
 export function bridgeDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "..");
+  return configBridgeDir();
 }
 
 function configPath(): string {

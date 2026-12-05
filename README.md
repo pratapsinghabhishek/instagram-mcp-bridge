@@ -159,18 +159,29 @@ guesses a number.
 for developers — see "Advanced / developers" at the bottom.
 
 1. Open the installer website, pick your computer (Windows / Mac /
-   Linux), click **Download**.
-2. Double-click the downloaded file. Your computer asks permission —
-   **Yes / No**. Click **Yes** to install.
-3. Pick **auto-start (recommended, 5–10 MB RAM)** or **on-demand
-   (On button)**. Done — the installer sets up your AI's MCP config
-   for you.
+   Linux), click **Download**. One program file downloads (see
+   INSTALL.md for the exact names and the honest warnings).
+2. Put the file in its own folder, with `uninstall.html` next to it.
+   Double-click the file to run it.
+   - **Windows:** SmartScreen will warn because the file is unsigned
+     — check the SHA-256 checksum first, then More info → Run anyway.
+   - **macOS:** Gatekeeper will block it at first — right-click the
+     file and choose Open.
+   - **Linux:** `chmod +x` the file first, then run it.
+3. With no settings the bridge runs in dry-run mode (safe — nothing
+   is posted). Your AI can switch startup mode for you later
+   (`set_startup_mode`) — there is no auto-start question at install
+   in v1.0.0, and no Start-menu shortcut yet.
 4. Connect Instagram once (below). After that, just tell your AI
    "post this reel".
 
 Full installer plan (how the one-click file is made, what it installs,
-per-OS packaging): see **INSTALL.md**. Packaged signed installer binary
-is still pending — see **SECURITY.md** (code signing is a launch blocker).
+per-OS packaging, and what v1.0.0 actually ships): see **INSTALL.md**.
+v1.0.0 single-file programs are built (release files staged in
+`release-v1.0.0/`, GitHub Release to be created). The Windows file is
+unsigned and the macOS files are not notarised — see **SECURITY.md**
+(code signing is still a launch blocker for a zero-warning launch).
+A wrapped installer (Inno Setup / .dmg / .deb) is still pending.
 
 ## How to uninstall (easy, two steps)
 
@@ -184,8 +195,9 @@ is still pending — see **SECURITY.md** (code signing is a launch blocker).
    button. Only that click starts uninstalling.
 3. You see **"Thank you for using us"**. The bridge, wake helper and
    auto-start are gone. Your Instagram posts stay on Instagram.
-   You can also uninstall from Settings → Apps, which opens the same
-   two steps.
+   (In v1.0.0 there is no Settings → Apps entry yet — that comes with
+   the wrapped installer. Until then, delete the program file and its
+   folder after the two steps above.)
 
 ## Advanced / developers (only place with commands)
 
@@ -194,7 +206,7 @@ cd instagram-mcp-bridge
 npm install
 npm run build
 node dist/index.js --help        # usage, no token needed
-node dist/index.js --list-tools  # the 10 tools, no token needed
+node dist/index.js --list-tools  # the 12 tools, no token needed
 npm run start:dry-run            # safe test, stdio mode, no real call
 npm run package                  # build dist-package/ installer payload
 npm run uninstall-server         # serve the uninstall page on localhost
@@ -275,12 +287,13 @@ small GUI box, and the two modes above (auto-start recommended, 5–10 MB
 RAM — or on-demand On button). It states clearly that it creates a
 temporary local server on the user's PC. Every user connects **their
 own** Instagram with their own token — never Abhishek's. The same page
-also exists as a Muse artifact ("Instagram MCP Installer"). The installer
-download itself still says "Coming soon" — the signed installer binary
-is not published yet (see SECURITY.md).
+also exists as a Muse artifact ("Instagram MCP Installer"). The download
+buttons now link the v1.0.0 release files (single-file programs for
+Windows / macOS / Linux) with the honest warnings: Windows unsigned,
+macOS not notarised, none run on a real PC yet (see INSTALL.md).
 
 ## Backend — DEPLOYED (Render + Neon, live)
-`backend/` — the hosted Postgres path adds one dependency, `pg`. 31 tests
+`backend/` — the hosted Postgres path adds one dependency, `pg`. 40 tests
 passing (plus 6 Postgres tests that run only with `DATABASE_URL` set).
 See **backend/README.md** for the full contract.
 - **Live:** https://ig-bridge-backend.onrender.com — `/health` returns
@@ -373,10 +386,12 @@ INSTALL.md                one-click installer plan (Windows / Mac / Linux)
 SECURITY.md               launch security checklist (code signing = blocker)
 INSTALLER-STEPS.md        steps for the installer website
 scripts/package.sh        builds dist-package/ installer payload
-src/config.ts             .env / config.json loading, dry-run flag
+release-v1.0.0/           v1.0.0 release files (staged; GitHub Release to be created) + MANIFEST.md
+.private/                 NEVER committed: code-signing private key + GPG keyring (local only)
+src/config.ts             .env / config.json loading, dry-run flag, SEA-aware bridgeDir()
 src/validate.ts           size / duration / caption / schedule checks
 src/instagram.ts          Meta Graph API client
-src/tools.ts              the 10 MCP tools (8 posting/reading + request_uninstall + set_startup_mode)
+src/tools.ts              the 12 MCP tools (8 posting/reading + request_uninstall + set_startup_mode + list_accounts + set_default_account)
 src/startup.ts            set_startup_mode logic: confirm gate, config.json startup_mode, per-OS auto-start entries
 src/uninstall.ts          one-time uninstall token + performUninstall()
 src/uninstall-server.ts   serves uninstall.html on 127.0.0.1:8790

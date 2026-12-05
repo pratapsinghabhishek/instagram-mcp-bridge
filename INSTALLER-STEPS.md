@@ -14,7 +14,7 @@ A small local bridge that lets any AI post to Instagram and read insights, witho
 1. Tell any AI: "uninstall the Instagram MCP Bridge". The AI must ask you first.
 2. Open the link it gives you. **Step 1:** "Do you want to uninstall this?" — No cancels, Yes goes to Step 2. **Step 2:** optional feedback, tick "delete my Instagram token and settings" (recommended), click the final **Uninstall** button. Only that click uninstalls. You will see **"Thank you for using us"**.
 
-What it does (v1, posting only — 10 tools):
+What it does (v1, posting only — 12 tools):
 - post_reel, post_feed_image, post_story, schedule_post
 - list_posts, get_post_insights, get_account_insights
 - update_post_settings (comments on/off only — caption edit is NOT supported by Instagram Graph API, edit captions in the Instagram app)

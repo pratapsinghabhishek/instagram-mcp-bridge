@@ -23,3 +23,8 @@ uninstall-feedback.json
 
 # Installer payload output
 dist-package/
+
+# Installer build outputs (never committed; release files are GitHub Release assets, not repo files)
+/build-scratch/
+/release-v1.0.0/
+/.private/

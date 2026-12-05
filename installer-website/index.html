@@ -81,7 +81,7 @@
       <div class="sidebar-foot">
         <div class="sb-status">
           <span class="sb-dot" aria-hidden="true"></span>
-          <span>Installer: <strong>Coming soon</strong></span>
+          <span>Installer: <strong>v1.0.0 available</strong></span>
         </div>
         <p class="sb-note">Made by Abhishek, a student. Free, open source, MIT licensed.</p>
         <div class="sb-links">
@@ -191,8 +191,8 @@
           <div class="section-block">
             <h2 class="h-sm">Where things stand today</h2>
             <div class="grid grid-4">
-              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 10 tools</h3><p>The MCP server and its 10 tools are written and tested.</p></div>
-              <div class="card mini-card reveal"><span class="badge badge-warn">Coming soon</span><h3>Installer</h3><p>Signed installer not yet published. No download yet.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 12 tools</h3><p>The MCP server and its 12 tools are written and tested.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.0.0</h3><p>Single-file downloads are published on GitHub. Unsigned on Windows; self-signed certificate. SmartScreen / Gatekeeper may still warn.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Startup mode tool</h3><p><code>set_startup_mode</code> is built and tested. Your AI can switch modes any time, after your Yes.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-warn">Not done yet</span><h3>Scans</h3><p>VirusTotal and Defender scans will be run before release.</p></div>
             </div>
@@ -275,8 +275,8 @@
                     <li>
                       <h4>Import the bridge certificate</h4>
                       <p>Open PowerShell as Administrator (right-click the Start button, then Terminal (Admin)) and run:</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-win-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-win-2"><code>Import-Certificate -FilePath "$HOME\Downloads\bridge-cert.cer" -CertStoreLocation Cert:\LocalMachine\Root</code></pre></div>
-                      <p class="hint">The file name is a placeholder. The certificate file is not published yet, so there is nothing to import today.</p>
+                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-win-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-win-2"><code>Import-Certificate -FilePath "$HOME\Downloads\instagram-mcp-bridge-code-signing.crt" -CertStoreLocation Cert:\LocalMachine\Root</code></pre></div>
+                      <p class="hint">Download the certificate file first from the v1.0.0 release page, then run this.</p>
                     </li>
                     <li>
                       <h4>Close the window</h4>
@@ -295,8 +295,8 @@
                     <li>
                       <h4>Add the certificate as trusted</h4>
                       <p>Run this in Terminal. Your Mac will ask for your password.</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-mac-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-mac-2"><code>sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$HOME/Downloads/bridge-cert.cer"</code></pre></div>
-                      <p class="hint">The file name is a placeholder. The certificate file is not published yet, so there is nothing to add today.</p>
+                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-mac-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-mac-2"><code>sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$HOME/Downloads/instagram-mcp-bridge-code-signing.crt"</code></pre></div>
+                      <p class="hint">Download the certificate file first from the v1.0.0 release page, then run this.</p>
                     </li>
                     <li>
                       <h4>Set it to Always Trust</h4>
@@ -310,17 +310,17 @@
                     <li>
                       <h4>Import the maker's GPG key</h4>
                       <p>Open a terminal in your Downloads folder and run:</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-1"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-1"><code>gpg --import bridge-signing-key.asc</code></pre></div>
+                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-1"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-1"><code>gpg --import RELEASE-SIGNING-KEY.asc</code></pre></div>
                     </li>
                     <li>
                       <h4>Check the checksum file's signature</h4>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-2"><code>gpg --verify SHA256SUMS.sig SHA256SUMS</code></pre></div>
+                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-2"><code>gpg --verify SHA256SUMS.asc SHA256SUMS</code></pre></div>
                     </li>
                     <li>
                       <h4>Check the download itself</h4>
                       <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-3"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-3"><code>sha256sum -c SHA256SUMS</code></pre></div>
                       <p>Every line should end with <strong>OK</strong>. If any line does not, do not run the file.</p>
-                      <p class="hint">File names are placeholders. The key and checksum files are not published yet.</p>
+                      <p class="hint">Download RELEASE-SIGNING-KEY.asc and SHA256SUMS first from the v1.0.0 release page, in the same folder as the download.</p>
                     </li>
                   </ol>
                 </div>
@@ -340,16 +340,25 @@
               <!-- Step 3 -->
               <div class="step-panel" data-step="3">
                 <h3 tabindex="-1">Download the installer</h3>
-                <div class="coming-soon">
-                  <span class="cs-icon"><svg class="ic"><use href="#i-clock"/></svg></span>
-                  <h4>Coming soon — signed installer not yet published</h4>
-                  <p>There is no download button here on purpose. We will show one only when the installer for <strong data-os-name>Windows</strong> is signed and published.</p>
-                  <ul class="plain-list">
-                    <li data-os="windows"><strong>Windows:</strong> installer file (.exe)</li>
-                    <li data-os="macos"><strong>macOS:</strong> disk image (.dmg)</li>
-                    <li data-os="linux"><strong>Linux:</strong> AppImage and .deb package</li>
-                  </ul>
-                  <p class="muted">It will be linked from the GitHub profile: <a href="https://github.com/pratapsinghabhishek" target="_blank" rel="noopener noreferrer">github.com/pratapsinghabhishek</a></p>
+                <p>v1.0.0 is published on GitHub Releases. Pick the file for <strong data-os-name>Windows</strong> below. One file, no installer wizard — it is a single program with Node.js built in. Put it in its own folder; your settings file (<code>config.json</code>) and <code>uninstall.html</code> go in the same folder.</p>
+                <ul class="plain-list">
+                  <li data-os="windows"><strong>Windows (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-win-x64.exe">instagram-mcp-bridge-v1.0.0-win-x64.exe</a> (73 MB)</li>
+                  <li data-os="macos"><strong>macOS, Apple Silicon (M1/M2/M3/M4):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-macos-arm64">instagram-mcp-bridge-v1.0.0-macos-arm64</a> (90 MB)</li>
+                  <li data-os="macos"><strong>macOS, Intel:</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-macos-x64">instagram-mcp-bridge-v1.0.0-macos-x64</a> (92 MB)</li>
+                  <li data-os="linux"><strong>Linux (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-linux-x64">instagram-mcp-bridge-v1.0.0-linux-x64</a> (100 MB)</li>
+                </ul>
+                <p>Also download from the same release page: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/SHA256SUMS">SHA256SUMS</a> (check the file with <code>sha256sum -c SHA256SUMS</code>), <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-code-signing.crt">the self-signed certificate</a> (for step 2), <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/RELEASE-SIGNING-KEY.asc">the GPG public key</a>, and <code>uninstall.html</code> (put it next to the program file).</p>
+                <div class="callout callout-warn">
+                  <svg class="ic callout-icon"><use href="#i-alert"/></svg>
+                  <div>
+                    <strong>Honest warnings — read before you run it.</strong>
+                    <ul class="plain-list">
+                      <li><strong>Windows:</strong> the file is not signed with a paid certificate, so SmartScreen will warn ("Windows protected your PC"). Check the file name and the SHA-256 checksum, then choose More info → Run anyway. Importing the self-signed certificate (step 2) helps trust, but it does not remove the SmartScreen warning for a new file.</li>
+                      <li><strong>macOS:</strong> the file is not signed with an Apple Developer ID and not notarised, so Gatekeeper will block it at first ("cannot be opened because the developer cannot be verified"). Right-click the file and choose Open, or use System Settings → Privacy &amp; Security → Open Anyway.</li>
+                      <li><strong>Testing:</strong> all four files were built from the same code and their formats were checked (Windows .exe, macOS binaries, Linux binary), but none of them has been run on a real Windows PC, Mac, or Linux desktop yet — the Linux file still needs its first live run. Run it, check it lists 12 tools, and only then trust it.</li>
+                      <li><strong>What the file is:</strong> a single program (the bridge) with Node.js inside. It does not install Start-menu shortcuts and it does not set up auto-start by itself — your AI can switch startup mode for you later with <code>set_startup_mode</code>. A full one-click installer (with shortcuts and auto-start) still needs a Windows/Mac build machine.</li>
+                    </ul>
+                  </div>
                 </div>
                 <div class="card">
                   <h4 class="card-title"><svg class="ic"><use href="#i-zap"/></svg> What you can do today</h4>
@@ -568,7 +577,7 @@
             <div class="card reveal">
               <span class="badge badge-ok">What we use</span>
               <h3>Free route: self-signed</h3>
-              <p>The maker will sign the installer with his own certificate. It costs ₹0. Your system does not know that certificate yet, so you will import it once. That is the extra pre-install step.</p>
+              <p>The maker signs the release files with his own certificate. It costs ₹0. Your system does not know that certificate yet, so you will import it once. The certificate is published with v1.0.0 — download <code>instagram-mcp-bridge-code-signing.crt</code> from the release page.</p>
             </div>
             <div class="card reveal">
               <span class="badge">Not used</span>
@@ -615,8 +624,8 @@
             <h3 class="h-sm">How the maker signs</h3>
             <ol class="num-list compact">
               <li><h4>One signing key</h4><p>The maker creates a signing key on his own machine and keeps the private half private.</p></li>
-              <li><h4>Each installer file will be signed</h4><p>The installer will be signed with that key before it is published.</p></li>
-              <li><h4>The public half is published here</h4><p>The certificate (Windows, macOS) and the GPG key (Linux) will be published next to the installer.</p></li>
+              <li><h4>Each release file is signed</h4><p>Each file is signed with the GPG key and the SHA-256 checksums are published. The <code>.asc</code> signature sits next to each file on the release page.</p></li>
+              <li><h4>The public half is published here</h4><p>The certificate (Windows, macOS) and the GPG key (Linux) are published next to the release files.</p></li>
               <li><h4>You import it once</h4><p>That is the trust step. After that your PC can tell that a file really came from that key.</p></li>
               <li><h4>Tampering breaks it</h4><p>If anyone edits the file, the signature no longer matches and the check fails.</p></li>
             </ol>
@@ -630,7 +639,7 @@
                 <li>It is trusted only on PCs where you did the trust step.</li>
                 <li>SmartScreen or Gatekeeper may still warn the first time.</li>
                 <li>It proves the file came from the key you imported. It does not mean a big company checked us.</li>
-                <li>The certificate file is not published yet. It will be published with the installer.</li>
+                <li>The certificate file is published with v1.0.0 (<code>instagram-mcp-bridge-code-signing.crt</code> on the release page). It is self-signed: importing it tells your PC to trust it, but Windows SmartScreen and macOS Gatekeeper may still warn the first time.</li>
               </ul>
             </div>
           </div>
@@ -730,7 +739,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
         <section class="section" id="tools" data-view="overview" aria-labelledby="tools-title">
           <div class="section-head">
             <p class="eyebrow">Overview</p>
-            <h2 id="tools-title">10 built tools</h2>
+            <h2 id="tools-title">12 built tools</h2>
             <p class="section-sub">These are the tools your connected AI can call. Every posting tool goes through your approval.</p>
           </div>
 
@@ -745,6 +754,8 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
             <article class="card tool-card reveal"><code>update_post_settings</code><p>Change the settings Instagram allows on a published post.</p><span class="badge badge-ok">Built</span></article>
             <article class="card tool-card reveal"><code>request_uninstall</code><p>Ask the bridge to start the uninstall flow. You still confirm on your PC.</p><span class="badge badge-ok">Built</span></article>
             <article class="card tool-card reveal"><code>set_startup_mode</code><p>Switch between Auto-start and On-demand from your AI — only after your Yes.</p><span class="badge badge-ok">Built</span></article>
+            <article class="card tool-card reveal"><code>list_accounts</code><p>List the Instagram accounts on this bridge and which one is the default.</p><span class="badge badge-ok">Built</span></article>
+            <article class="card tool-card reveal"><code>set_default_account</code><p>Change the default posting account from your AI — only after your Yes.</p><span class="badge badge-ok">Built</span></article>
           </div>
 
           <div class="grid grid-2 section-block">
@@ -781,7 +792,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
                 <li>Uninstall removes all of them, including the bundled Node.js.</li>
                 <li>Your access token is your choice: keep it for a reinstall, or delete it with the checkbox.</li>
               </ul>
-              <p class="hint">The uninstaller ships with the installer. It is not available yet.</p>
+              <p class="hint">The uninstall page (<code>uninstall.html</code>) is published with v1.0.0 — put it in the same folder as the program file. The bridge serves it on your own PC only.</p>
             </div>
 
             <div class="mock-window" id="uninstall-mock">

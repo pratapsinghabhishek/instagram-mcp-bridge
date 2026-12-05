@@ -36,17 +36,16 @@
 import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { bridgeDir as configBridgeDir } from "./config.js";
 
 export const UNINSTALL_PORT = Number(process.env.UNINSTALL_PORT || 8790);
 export const UNINSTALL_TOKEN_TTL_MS = 15 * 60_000; // 15 minutes
 export const THANK_YOU_MESSAGE = "Thank you for using us";
 
+/** Folder the bridge is installed in — see src/config.ts (SEA-aware). */
 export function bridgeDir(): string {
-  // src/uninstall.ts lives in <install>/dist after build, <install>/src in dev.
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "..");
+  return configBridgeDir();
 }
 
 function requestFile(): string {

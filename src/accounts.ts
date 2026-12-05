@@ -39,9 +39,8 @@
  * visible to the very next tool call in the same running bridge.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { config } from "./config.js";
+import { join } from "node:path";
+import { config, bridgeDir } from "./config.js";
 
 export interface Account {
   /** Short slug, e.g. "stud-playz". Typed by the user / AI. */
@@ -76,8 +75,7 @@ export function tokenExpiryInfo(account: Account): { days: number | null; soon: 
 export const LEGACY_ACCOUNT_ID = "default";
 
 function configPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, "..", "config.json");
+  return join(bridgeDir(), "config.json");
 }
 
 function readConfigJson(): Record<string, unknown> {
