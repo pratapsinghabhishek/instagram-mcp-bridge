@@ -24,8 +24,9 @@
  * A temporary-upload helper is a planned later step, not v1.
  */
 import { basename } from "node:path";
-import { config, canCallLive, credentialsStatus } from "./config.js";
+import { config, credentialsStatus } from "./config.js";
 import { isUrl } from "./validate.js";
+import { canCallLiveFor, publicAccount, type Account } from "./accounts.js";
 
 export interface DryRunResult {
   dry_run: true;
@@ -57,12 +58,13 @@ export function fakeId(prefix: string): string {
 }
 
 async function graph(
+  account: Account,
   path: string,
   method: "GET" | "POST" = "GET",
   params: Record<string, string | number | boolean | undefined> = {},
 ): Promise<unknown> {
   const body = new URLSearchParams();
-  body.set("access_token", config.igAccessToken);
+  body.set("access_token", account.ig_access_token);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined) body.set(k, String(v));
   }
@@ -82,25 +84,25 @@ async function graph(
   return json;
 }
 
-export async function createContainer(params: Record<string, string | number | boolean | undefined>): Promise<string> {
-  if (!canCallLive()) throw new Error("Live call blocked: " + credentialsStatus());
-  const j = (await graph(`/${config.igUserId}/media`, "POST", params)) as { id?: string };
+export async function createContainer(account: Account, params: Record<string, string | number | boolean | undefined>): Promise<string> {
+  if (!canCallLiveFor(account)) throw new Error("Live call blocked: " + credentialsStatus());
+  const j = (await graph(account, `/${account.ig_user_id}/media`, "POST", params)) as { id?: string };
   if (!j.id) throw new Error("Instagram did not return a container id.");
   return j.id;
 }
 
-export async function publishContainer(containerId: string): Promise<string> {
-  if (!canCallLive()) throw new Error("Live call blocked: " + credentialsStatus());
-  const j = (await graph(`/${config.igUserId}/media_publish`, "POST", { creation_id: containerId })) as { id?: string };
+export async function publishContainer(account: Account, containerId: string): Promise<string> {
+  if (!canCallLiveFor(account)) throw new Error("Live call blocked: " + credentialsStatus());
+  const j = (await graph(account, `/${account.ig_user_id}/media_publish`, "POST", { creation_id: containerId })) as { id?: string };
   if (!j.id) throw new Error("Instagram did not return a published media id.");
   return j.id;
 }
 
 /** Poll until a video container is FINISHED, or time out with a clear error. */
-export async function waitForContainer(containerId: string, timeoutMs = 120_000): Promise<void> {
+export async function waitForContainer(account: Account, containerId: string, timeoutMs = 120_000): Promise<void> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    const j = (await graph(`/${containerId}`, "GET", {
+    const j = (await graph(account, `/${containerId}`, "GET", {
       fields: "status_code,status",
     })) as { status_code?: string; status?: string };
     if (j.status_code === "FINISHED") return;
@@ -110,36 +112,37 @@ export async function waitForContainer(containerId: string, timeoutMs = 120_000)
   throw new Error(`Timed out waiting for Instagram to process container ${containerId}. It may still finish — check list_posts before retrying.`);
 }
 
-export async function listMedia(limit = 25): Promise<unknown> {
-  if (!canCallLive()) {
+export async function listMedia(account: Account, limit = 25): Promise<unknown> {
+  if (!canCallLiveFor(account)) {
     return {
       dry_run: true,
       simulated: "list_posts",
+      account: publicAccount(account),
       note: dryRunNote("list_posts"),
       posts: [],
     };
   }
-  return graph(`/${config.igUserId}/media`, "GET", {
+  return graph(account, `/${account.ig_user_id}/media`, "GET", {
     fields: "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count",
     limit,
   });
 }
 
-export async function accountInsights(period: string, metrics: string[]): Promise<unknown> {
-  if (!canCallLive()) {
-    return { dry_run: true, simulated: "get_account_insights", note: dryRunNote("get_account_insights"), data: [] };
+export async function accountInsights(account: Account, period: string, metrics: string[]): Promise<unknown> {
+  if (!canCallLiveFor(account)) {
+    return { dry_run: true, simulated: "get_account_insights", account: publicAccount(account), note: dryRunNote("get_account_insights"), data: [] };
   }
-  return graph(`/${config.igUserId}/insights`, "GET", { metric: metrics.join(","), period });
+  return graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: metrics.join(","), period });
 }
 
-export async function mediaInsights(mediaId: string, metrics: string[]): Promise<unknown> {
-  if (!canCallLive()) {
-    return { dry_run: true, simulated: "get_post_insights", note: dryRunNote("get_post_insights"), data: [] };
+export async function mediaInsights(account: Account, mediaId: string, metrics: string[]): Promise<unknown> {
+  if (!canCallLiveFor(account)) {
+    return { dry_run: true, simulated: "get_post_insights", account: publicAccount(account), note: dryRunNote("get_post_insights"), data: [] };
   }
-  return graph(`/${mediaId}/insights`, "GET", { metric: metrics.join(",") });
+  return graph(account, `/${mediaId}/insights`, "GET", { metric: metrics.join(",") });
 }
 
-export async function updateMedia(mediaId: string, params: Record<string, string | boolean>): Promise<unknown> {
+export async function updateMedia(account: Account, mediaId: string, params: Record<string, string | boolean>): Promise<unknown> {
   // Graph API only supports comment_enabled here. Reject a caption edit explicitly
   // so a caller never thinks it worked — it must be done in the Instagram app.
   if ("caption" in params || "commenting_enabled" in params && typeof params.commenting_enabled !== "boolean") {
@@ -149,8 +152,8 @@ export async function updateMedia(mediaId: string, params: Record<string, string
   if ("commenting_enabled" in params) allowed.comment_enabled = params.commenting_enabled as boolean;
   // Map legacy key name if present
   if ("comment_enabled" in params) allowed.comment_enabled = params.comment_enabled as boolean;
-  if (!canCallLive()) {
-    return { dry_run: true, simulated: "update_media", media_id: mediaId, note: dryRunNote("update_media"), applied: allowed };
+  if (!canCallLiveFor(account)) {
+    return { dry_run: true, simulated: "update_media", media_id: mediaId, account: publicAccount(account), note: dryRunNote("update_media"), applied: allowed };
   }
-  return graph(`/${mediaId}`, "POST", allowed);
+  return graph(account, `/${mediaId}`, "POST", allowed);
 }

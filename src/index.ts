@@ -24,7 +24,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { config, credentialsStatus, canCallLive } from "./config.js";
+import { config, credentialsStatus } from "./config.js";
+import { canCallLiveAny } from "./accounts.js";
 import { registerTools, TOOL_NAMES } from "./tools.js";
 
 const args = process.argv.slice(2);
@@ -50,6 +51,8 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   update_post_settings: "Turn comments on/off on a post — approval required first",
   request_uninstall: "Start the uninstall flow — returns a one-time link; nothing is deleted until the user clicks the final Uninstall button in their browser",
   set_startup_mode: "Switch between auto-start and on-demand, any time, no reinstall — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) switches and saves it to config.json",
+  list_accounts: "List the Instagram accounts the bridge can post to (id, username, default) — read-only, never shows tokens",
+  set_default_account: "Change the default posting account — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) saves it to config.json",
 };
 
 if (args.includes("--help")) {
@@ -61,7 +64,7 @@ Usage:
   node dist/index.js --http           HTTP mode on port ${httpPort} (remote AI via Tailscale)
   node dist/index.js --http --port N  HTTP mode on port N
   node dist/index.js --dry-run        force dry-run (no real Instagram call)
-  node dist/index.js --list-tools     print the 10 tools and exit
+  node dist/index.js --list-tools     print the 12 tools and exit
   node dist/index.js --help           this help
 
 Tools (${TOOL_NAMES.length}): ${TOOL_NAMES.join(", ")}
@@ -108,7 +111,11 @@ async function main(): Promise<void> {
   // that can reach this port (LAN, or anyone on the Tailscale network)
   // could post to the account. Refuse to start instead of warning only.
   // Dry-run mode (no live calls possible) still starts with a warning.
-  if (!config.secretToken && canCallLive()) {
+  // NOTE: the check uses canCallLiveAny() (any account in config.json
+  // OR .env), not the .env-only canCallLive() — with multi-account,
+  // live credentials can live in config.json accounts while .env is
+  // empty, and the old check would have let HTTP start unprotected.
+  if (!config.secretToken && canCallLiveAny()) {
     console.error(
       "[instagram-mcp-bridge] REFUSING to start HTTP mode: live Instagram credentials are set " +
         "but MCP_SECRET_TOKEN is empty — anyone who could reach this port could post to the account. " +

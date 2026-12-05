@@ -1,6 +1,7 @@
 /**
- * tools.ts — the 10 v1 MCP tools: 8 posting / reading tools +
- * request_uninstall + set_startup_mode.
+ * tools.ts — the 12 v1 MCP tools: 8 posting / reading tools +
+ * request_uninstall + set_startup_mode + list_accounts +
+ * set_default_account.
  *
  * APPROVAL RULE (design, not just code): a publish tool must only be
  * called after the user has approved the exact video, caption, hashtags
@@ -8,9 +9,17 @@
  * responsible for asking first, exactly like the live Allow step today.
  * The tool descriptions say this, so any AI reading them knows the rule.
  *
- * The same rule applies to set_startup_mode: it never switches
- * silently. A call with confirm=false only returns a Yes/No prompt;
- * only confirm=true (after the user said Yes) changes anything.
+ * The same rule applies to set_startup_mode and set_default_account:
+ * they never switch silently. A call with confirm=false only returns
+ * a Yes/No prompt; only confirm=true (after the user said Yes) changes
+ * anything.
+ *
+ * ACCOUNTS: every posting / reading tool takes an optional `account`
+ * (account id or username from list_accounts). Omitted → the default
+ * account. The account is resolved BEFORE any other check, so an
+ * unknown account (or no default) fails with a clear error and no
+ * Instagram call is ever made. A post goes to exactly ONE account —
+ * never to all of them.
  *
  * VIDEO JUDGING IS NOT IN V1: these tools check size / duration /
  * ratio / caption length only. Checking subtitles, titles, audio gaps
@@ -18,7 +27,8 @@
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { config, canCallLive, credentialsStatus } from "./config.js";
+import { config, credentialsStatus } from "./config.js";
+import { resolveAccount, listAccountsPublic, getDefaultAccountId, requestDefaultAccountChange, publicAccount, canCallLiveFor, type Account } from "./accounts.js";
 import { checkVideo, checkImage, checkCaption, checkPublishAt, mergeResults, isUrl } from "./validate.js";
 import {
   resolveMediaUrl,
@@ -46,6 +56,8 @@ export const TOOL_NAMES = [
   "update_post_settings",
   "request_uninstall",
   "set_startup_mode",
+  "list_accounts",
+  "set_default_account",
 ] as const;
 
 type Ctx = { poke: () => void };
@@ -77,29 +89,43 @@ function mediaUrlOrError(fileOrUrl: string, label: string): { url?: string; erro
   };
 }
 
+const ACCOUNT_PARAM_DESC =
+  "Which Instagram account this goes to: an account id or username from list_accounts. " +
+  "Omit it to use the default account. A post always goes to exactly ONE account — never to all of them.";
+
+/** Resolve the account for a call first — unknown / missing default fails before any Instagram call. */
+function accountOrError(ref: string | undefined): { account?: Account; error?: string } {
+  const r = resolveAccount(ref);
+  if (!r.ok || !r.account) return { error: r.error ?? "Could not resolve an Instagram account." };
+  return { account: r.account };
+}
+
 async function publishFlow(args: {
+  account: Account;
   containerParams: Record<string, string | number | boolean | undefined>;
   kind: string;
   /** Extra fields merged into the returned payload (warnings, notes). */
   extra?: Record<string, unknown>;
 }): Promise<{ content: { type: "text"; text: string }[] }> {
-  if (!canCallLive()) {
+  if (!canCallLiveFor(args.account)) {
     return ok({
       ok: true,
       dry_run: true,
       simulated: args.kind,
+      account: publicAccount(args.account),
       container_id: fakeId("container"),
       media_id: fakeId("media"),
       note: dryRunNote(args.kind),
       ...(args.extra ?? {}),
     });
   }
-  const containerId = await createContainer(args.containerParams);
+  const containerId = await createContainer(args.account, args.containerParams);
   // Video containers need processing time; images are usually instant.
-  await waitForContainer(containerId);
-  const mediaId = await publishContainer(containerId);
+  await waitForContainer(args.account, containerId);
+  const mediaId = await publishContainer(args.account, containerId);
   return ok({
     ok: true,
+    account: publicAccount(args.account),
     media_id: mediaId,
     container_id: containerId,
     permalink: `https://www.instagram.com/p/${mediaId}/ (open the post in the app to confirm — the Graph API does not return the shortcode directly)`,
@@ -119,9 +145,12 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       hashtags: z.array(z.string()).default([]),
       cover: z.string().describe("Local path to a JPEG/PNG cover image, or a public https image URL"),
       comments_enabled: z.boolean().default(true),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       const v = mergeResults(checkVideo(args.file), checkImage(args.cover), checkCaption(args.caption, args.hashtags));
       if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
       const video = mediaUrlOrError(args.file, "Video");
@@ -130,6 +159,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       if (cover.error) return fail(cover.error, v);
       try {
         return await publishFlow({
+          account: acct.account,
           kind: "post_reel",
           containerParams: {
             media_type: "REELS",
@@ -152,15 +182,19 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       file: z.string().describe("Local path to the image, or a public https image URL"),
       caption: z.string().default(""),
       hashtags: z.array(z.string()).default([]),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       const v = mergeResults(checkImage(args.file), checkCaption(args.caption, args.hashtags));
       if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
       const img = mediaUrlOrError(args.file, "Image");
       if (img.error) return fail(img.error, v);
       try {
         return await publishFlow({
+          account: acct.account,
           kind: "post_feed_image",
           containerParams: { image_url: img.url, caption: fullCaption(args.caption, args.hashtags) || undefined },
         });
@@ -178,9 +212,12 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       file: z.string().describe("Local path to the image/video, or a public https URL"),
       media_kind: z.enum(["image", "video"]).default("image"),
       caption: z.string().default(""),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       const v = mergeResults(
         args.media_kind === "video" ? checkVideo(args.file) : checkImage(args.file),
         checkCaption(args.caption, []),
@@ -194,6 +231,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         : {};
       try {
         return await publishFlow({
+          account: acct.account,
           kind: "post_story",
           containerParams: {
             media_type: "STORIES",
@@ -218,9 +256,12 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       hashtags: z.array(z.string()).default([]),
       cover: z.string().optional().describe("Cover image for a reel (required for reels)"),
       publish_at: z.string().describe("Future time, RFC 3339, e.g. 2026-12-04T08:30:00+05:30"),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       const checks = [
         args.kind === "reel" ? checkVideo(args.file) : checkImage(args.file),
         checkCaption(args.caption, args.hashtags),
@@ -232,11 +273,12 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       if (args.kind === "reel" && !args.cover) return fail("A reel needs a cover image. Pass 'cover'.", v);
       const media = mediaUrlOrError(args.file, "Media");
       if (media.error) return fail(media.error, v);
-      if (!canCallLive()) {
+      if (!canCallLiveFor(acct.account)) {
         return ok({
           ok: true,
           dry_run: true,
           simulated: "schedule_post",
+          account: publicAccount(acct.account),
           publish_at: args.publish_at,
           container_id: fakeId("container"),
           note: dryRunNote("schedule_post") + " In live mode this creates a container with published_at set.",
@@ -256,8 +298,8 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         } else {
           containerParams.image_url = media.url;
         }
-        const containerId = await createContainer(containerParams);
-        return ok({ ok: true, container_id: containerId, publish_at: args.publish_at, note: "Scheduled. Confirm it in the Instagram app's scheduled section — this bridge cannot list scheduled posts." });
+        const containerId = await createContainer(acct.account, containerParams);
+        return ok({ ok: true, account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at, note: "Scheduled. Confirm it in the Instagram app's scheduled section — this bridge cannot list scheduled posts." });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e), v);
       }
@@ -267,11 +309,16 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   server.tool(
     "list_posts",
     "List the account's recent posts / reels (id, caption, type, permalink, time, likes, comments). Read-only — no Instagram app needed.",
-    { limit: z.number().int().min(1).max(50).default(25) },
+    {
+      limit: z.number().int().min(1).max(50).default(25),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
+    },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       try {
-        return ok({ ok: true, ...(await listMedia(args.limit)) as object, credentials: credentialsStatus() });
+        return ok({ ok: true, account: publicAccount(acct.account), ...(await listMedia(acct.account, args.limit)) as object, credentials: credentialsStatus() });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -284,11 +331,14 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     {
       media_id: z.string().describe("Media id from list_posts"),
       metrics: z.array(z.string()).default(["views", "likes", "comments", "shares", "saves"]),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       try {
-        return ok({ ok: true, media_id: args.media_id, ...(await mediaInsights(args.media_id, args.metrics)) as object });
+        return ok({ ok: true, account: publicAccount(acct.account), media_id: args.media_id, ...(await mediaInsights(acct.account, args.media_id, args.metrics)) as object });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -301,11 +351,14 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     {
       period: z.enum(["day", "week", "days_28"]).default("days_28"),
       metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saves", "follower_count"]),
+      account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       try {
-        return ok({ ok: true, ...(await accountInsights(args.period, args.metrics)) as object });
+        return ok({ ok: true, account: publicAccount(acct.account), ...(await accountInsights(acct.account, args.period, args.metrics)) as object });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
@@ -316,14 +369,17 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     "update_post_settings",
     `${APPROVAL} Change one setting on a post the account owns: turn comments on/off. ` +
       `Note: Instagram Graph API does NOT allow editing a published post's caption — edit captions in the Instagram app.`,
-    { media_id: z.string(), comments_enabled: z.boolean() },
+    { media_id: z.string(), comments_enabled: z.boolean(), account: z.string().optional().describe(ACCOUNT_PARAM_DESC) },
     async (args) => {
       ctx.poke();
+      const acct = accountOrError(args.account);
+      if (!acct.account) return fail(acct.error as string);
       try {
         return ok({
           ok: true,
+          account: publicAccount(acct.account),
           media_id: args.media_id,
-          ...(await updateMedia(args.media_id, { commenting_enabled: args.comments_enabled })) as object,
+          ...(await updateMedia(acct.account, args.media_id, { commenting_enabled: args.comments_enabled })) as object,
         });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
@@ -422,6 +478,83 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e));
       }
+    },
+  );
+
+  server.tool(
+    "list_accounts",
+    "List the Instagram accounts this bridge can post to (id, username, which one is the default). " +
+      "Read-only. Tokens and full Instagram user ids are NEVER shown here — only the short id and username. " +
+      "Use the id (or username) from this list as the 'account' on a post, or in set_default_account to change the default.",
+    {},
+    async () => {
+      ctx.poke();
+      const accounts = listAccountsPublic();
+      return ok({
+        ok: true,
+        accounts,
+        default_account_id: getDefaultAccountId(),
+        count: accounts.length,
+        note:
+          accounts.length === 0
+            ? "No Instagram account is connected yet. Connect one with the one-click Instagram login (the installer website walks through it), or set IG_USER_ID and IG_ACCESS_TOKEN in .env for a single account."
+            : "A post goes to the default account unless you pass 'account' on that one call. Nothing is ever posted to more than one account at once.",
+      });
+    },
+  );
+
+  server.tool(
+    "set_default_account",
+    "Change which Instagram account posts go to by default. " +
+      "This tool NEVER switches silently: a call with confirm=false (or omitted) changes NOTHING — " +
+      "it only returns the exact Yes/No question to ask the user. Only call it again with confirm=true " +
+      "after the user said Yes to that question. " +
+      "After the switch, every post without an 'account' goes to the new default; " +
+      "you can still post to another account any time by naming it on that one post. " +
+      "The default is saved to config.json (default_account_id). " +
+      "There is deliberately NO tool that adds an account with a pasted token — a second account is added only " +
+      "through the one-click Instagram login, which delivers the token to this PC. Never paste a token in chat.",
+    {
+      account: z.string().describe("Account id or username from list_accounts — the account to make the default"),
+      confirm: z.boolean().default(false).describe("Must be true ONLY after the user said Yes to the switch. With false, nothing changes — the tool only returns the confirmation question."),
+    },
+    async (args) => {
+      ctx.poke();
+      const result = requestDefaultAccountChange(args.account, args.confirm);
+      if (!result.ok) return fail(result.error ?? "Default account switch failed — nothing was changed.", result);
+      if (result.needs_confirmation) {
+        return ok({
+          ok: true,
+          switched: false,
+          needs_confirmation: true,
+          current_default: result.current_default,
+          requested_account: result.requested,
+          requested_username: result.requested_username,
+          question_to_ask_user:
+            `Do you want to make @${result.requested_username} the default Instagram account for posting? ` +
+            `From now on, every post without an account choice will go to @${result.requested_username}. ` +
+            `You can still post to another account any time by naming it on that one post.`,
+          instruction_for_ai: result.instruction_for_ai,
+        });
+      }
+      if (result.already_default) {
+        return ok({
+          ok: true,
+          switched: false,
+          already_default: true,
+          current_default: result.current_default,
+          requested_account: result.requested,
+          note: `@${result.requested_username} is already the default account — nothing was changed.`,
+        });
+      }
+      return ok({
+        ok: true,
+        switched: true,
+        previous_default: result.current_default,
+        default_account_id: result.requested,
+        default_username: result.requested_username,
+        note: `From now on, posts without an 'account' go to @${result.requested_username}. To post to a different account once, pass its id or username as 'account' on that call.`,
+      });
     },
   );
 

@@ -13,9 +13,12 @@ is uploaded anywhere. Your Instagram token stays in a file on your PC
 (`.env`, git-ignored) — it is never sent to the AI, never pasted in chat,
 and never shared with another user.
 
-## The 10 tools (v1 — 8 posting/reading + 1 uninstall + 1 startup switch)
+## The 12 tools (v1 — 8 posting/reading + 1 uninstall + 1 startup switch + 2 account selection)
 
 | Tool | What it does |
+|---|---|
+| `list_accounts` | List the Instagram accounts on this bridge — id, username, which is default (never shows tokens) |
+| `set_default_account` | Switch the default posting account — asks you Yes/No first, only switches after you say Yes (same confirm gate as `set_startup_mode`) |
 |---|---|
 | `set_startup_mode` | Switch between auto-start and on-demand any time, no reinstall — never switches silently: confirm=false only returns the Yes/No question to ask the user, confirm=true (after the user said Yes) switches and saves `startup_mode` to config.json (see "Switch startup mode any time" below) |
 | `request_uninstall` | Start the uninstall flow — returns a one-time link; nothing is deleted until you click the final Uninstall button in your browser (see "How to uninstall" below) |
@@ -105,6 +108,36 @@ permission error), the mode is **not** saved and the tool returns a
 clear error saying what failed and how to fix it by hand — it never
 pretends the switch worked, and the bridge keeps running. Uninstall
 removes the auto-start entry either way (see "How to uninstall").
+
+## Multiple Instagram accounts — pick which one a post goes to
+
+One bridge can hold several Instagram accounts. A post always goes to
+exactly **one** account — never to all of them at once.
+
+- **See your accounts:** call `list_accounts`. It shows each account's
+  short id, username, and which one is the default. It never shows
+  tokens or full Instagram user ids.
+- **Pick the default once:** tell your AI, e.g. "make @stud.playz the
+  default account". The AI asks you first ("Do you want to make
+  @stud.playz the default?") and only switches after you say Yes —
+  exactly like the startup-mode switch. The default is saved in
+  `config.json` (`default_account_id`).
+- **Post to another account just once:** pass `account` on that one
+  call (the id or the username from `list_accounts`), e.g.
+  `post_reel(..., account: "builderji")`. The default does not change.
+- **If you name an account that is not on this bridge,** the tool
+  fails with a clear error and no Instagram call is made.
+
+How accounts are stored: `config.json` holds an `accounts` list of
+`{ id, username, ig_user_id, ig_access_token }` plus
+`default_account_id`. If there is no list yet, the single account from
+`.env` (`IG_USER_ID` / `IG_ACCESS_TOKEN`) is used as the default —
+nothing about the old single-account setup changes.
+
+How a second account gets added: only through the one-click Instagram
+login, which delivers its token straight to this PC. There is no tool
+that adds an account with a pasted token — never paste a token in
+chat, and never send one to the AI.
 
 ## Install — for normal users (one click, no commands)
 
