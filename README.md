@@ -219,24 +219,30 @@ server. Add to the AI's MCP config:
 
 No real token exists in this repo. The code never invents one.
 
-## Website (installer) — frontend built, backend now built (local code)
-Build order agreed: **(1) this system first, (2) installer website
-frontend next, (3) backend / database / hosting after that** — using a
-hosting address, **no domain needed**.
-The website frontend is built: the installer website lives as a Muse
-artifact ("Instagram MCP Installer") and as an exportable template in
-`arena-template/` (standalone HTML, double-click to open). It is
-install-only: click to download, steps for Windows / Mac / Linux, a
+## Website (installer) — LIVE on GitHub Pages
+The installer website is live (free, GitHub Pages, no domain needed):
+**https://pratapsinghabhishek.github.io/instagram-mcp-bridge/installer-website/dist/ig-mcp-bridge-standalone.html**
+— the standalone page, confirmed as the final frontend.
+It is install-only: click to download, steps for Windows / Mac / Linux, a
 small GUI box, and the two modes above (auto-start recommended, 5–10 MB
 RAM — or on-demand On button). It states clearly that it creates a
 temporary local server on the user's PC. Every user connects **their
-own** Instagram with their own token — never Abhishek's.
+own** Instagram with their own token — never Abhishek's. The same page
+also exists as a Muse artifact ("Instagram MCP Installer"). The installer
+download itself still says "Coming soon" — the signed installer binary
+is not published yet (see SECURITY.md).
 
-## Backend — built (local code, NOT deployed)
-`backend/` — zero runtime dependencies for local dev (Node 24 stdlib
-only); the hosted Postgres path adds one dependency, `pg`. 31 tests
+## Backend — DEPLOYED (Render + Neon, live)
+`backend/` — the hosted Postgres path adds one dependency, `pg`. 31 tests
 passing (plus 6 Postgres tests that run only with `DATABASE_URL` set).
 See **backend/README.md** for the full contract.
+- **Live:** https://ig-bridge-backend.onrender.com — `/health` returns
+  `{"status":"ok","version":"1.0.0","storage":"local","db":"postgres"}`.
+  Render free web service `ig-bridge-backend` (Docker, Node 24) +
+  Neon free Postgres (`instagram-mcp-bridge`, ap-southeast-1, database
+  `bridge`). Deployed 2026-12-03 via `render.yaml` Blueprint.
+  Free-tier note: the service sleeps after 15 min idle and takes ~1 min
+  to wake; nothing persistent lives on its disk.
 - **One-click Instagram OAuth:** `GET /oauth/instagram/start` →
   Meta dialog → `GET /oauth/instagram/callback` exchanges the code for
   a short token, then a 60-day long-lived token, resolves the IG
@@ -258,13 +264,12 @@ See **backend/README.md** for the full contract.
   deploys use Postgres instead: adapter built (`src/db-pg.js`,
   picked by `src/dbAdapter.js` when `DATABASE_URL` is set), migration
   in `migrations/001_init.postgres.sql`. Deploy target decided
-  2026-12-03: **Render free web service + Neon free Postgres**
-  (`render.yaml` at the repo root) — NOT deployed yet.
+  2026-12-03 and deployed the same day: **Render free web service + Neon
+  free Postgres** (`render.yaml` at the repo root).
 - **Hosting-ready:** `Dockerfile` included (Node 24 Alpine, non-root,
-  `/health` healthcheck, `npm ci` installs `pg`). NOT deployed — still needs a decision on the
-  provider (Render / Fly.io / Railway free tier) and a Meta App with
-  the redirect URI registered. See backend/README.md "What still
-  needs a decision".
+  `/health` healthcheck, `npm ci` installs `pg`). Deployed on Render
+  2026-12-03; Meta App "Posting MCP Bridge" (1852127846017295) has the
+  redirect URI registered. See backend/README.md for the deploy steps.
 - Run locally: `cd backend && cp .env.example .env && node src/server.js`
   (`npm test` runs the 31 tests, no network, fake Meta server).
 
@@ -283,6 +288,32 @@ See **backend/README.md** for the full contract.
   results and idle-off messages.
 - Revoke any time: Meta App Dashboard → revoke the token, or delete
   `.env` and stop the bridge.
+
+## Updates — the software must stay updatable (v1 rule)
+The bridge only connects an AI to Instagram for posting today, but it
+must be updatable later without rebuilding from scratch. Current version:
+**1.0.0** (both `package.json` and `backend/package.json`). Rules:
+- **Versioning:** semantic versioning — bump the version in both
+  `package.json` files on every release, and tag the release in GitHub.
+- **Backend:** push to `main` on GitHub → Render redeploys the service
+  automatically (auto-deploy verified ON, "On Commit", branch `main`,
+  2026-12-05). No manual deploy step.
+- **Website:** push the rebuilt standalone file
+  (`installer-website/dist/ig-mcp-bridge-standalone.html`) to `main` →
+  GitHub Pages republishes it automatically (a few minutes).
+- **Bridge on the user's PC:** no auto-update in v1. An update means
+  downloading the new installer version and installing over the old
+  one. The installer **must preserve** the user's `config.json`
+  (startup mode) and `.env` (Instagram token) across updates — never
+  wipe them, never ask the user to reconnect Instagram after an update
+  unless the token itself expired. This is a hard requirement for the
+  installer build, not a nice-to-have.
+- **Future (after v1):** the bridge checks its own version against the
+  latest GitHub release and tells the user an update is available —
+  it never updates itself silently.
+- **Database:** schema changes go through a new numbered migration
+  (`migrations/002_*.postgres.sql`), never by editing `001` after it
+  has run in production.
 
 ## Files
 

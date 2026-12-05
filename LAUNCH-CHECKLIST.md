@@ -65,7 +65,7 @@ hosting NOT started. Security audit 2026-12-03 added below.
 | Validation (size/duration/caption/cover/schedule) | Built + tested; duration check warns when ffprobe missing (install ffmpeg on user PC) |
 | Public-URL handling (signed URLs) | Fixed this audit + tested |
 | No secrets in repo / .env git-ignored | Verified clean |
-| Installer website frontend (Arena template) | Built (parallel frontend work: 10 tools, Built badges) — Muse artifact still says "Planned" for the switch; needs one copy update |
+| Installer website frontend | Built (parallel frontend work: 10 tools, Built badges) — Muse artifact still says "Planned" for the switch; needs one copy update |
 | One-click installer payload `dist-package/` | **BLOCKED — STALE.** It is the old 9-tool build (no `startup.js`). Rebuild (`npm run package`) NOT run in this audit per the packaging restriction — do NOT ship it |
 | Signed installer binary (.exe/.dmg/.deb) | **BLOCKER — not built** |
 | Code-signing certificate (Windows OV/EV, Apple Developer ID) | **BLOCKER — not bought (~$70–200 Windows, $99/yr Apple)** |
