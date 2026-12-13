@@ -153,10 +153,12 @@ test("first account: creates config.json list + .env pair, becomes default, exit
     });
     assert.equal(cfg.default_account_id, "stud-playz");
     assert.equal(statSync(l.config).mode & 0o777, 0o600, "config.json must be 0600");
-    // First account also writes the .env pair, exactly as before.
+    // First account writes IG_USER_ID + live mode to .env, but NOT the
+    // token (config.json + OS credential store only — no plain-text copy).
     const env = readFileSync(l.env, "utf-8");
     assert.ok(env.includes(`IG_USER_ID=${FAKE.aId}`));
-    assert.ok(env.includes(`IG_ACCESS_TOKEN=${FAKE.aToken}`));
+    assert.ok(env.includes("IG_DRY_RUN=false"));
+    assert.ok(!env.includes(FAKE.aToken), ".env must not contain the token");
     assertNoSecrets(l.stdout, l.stderr);
     assert.equal(await waitExit(l.proc), 0, "listener exits 0 after one delivery");
   } finally {

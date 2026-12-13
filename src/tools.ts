@@ -33,6 +33,9 @@ import { checkVideo, checkImage, checkCaption, checkPublishAt, mergeResults, isU
 import {
   resolveMediaUrl,
   createContainer,
+  createResumableContainer,
+  uploadResumableVideo,
+  ResumableUploadError,
   publishContainer,
   waitForContainer,
   listMedia,
@@ -42,6 +45,7 @@ import {
   dryRunNote,
   fakeId,
 } from "./instagram.js";
+import { resolveMediaUrlWithUpload, deleteTempUpload, tempUploadAvailable, type TempUpload } from "./temp-upload.js";
 import { createUninstallRequest, UNINSTALL_TOKEN_TTL_MS } from "./uninstall.js";
 import { requestStartupModeChange } from "./startup.js";
 
@@ -76,17 +80,54 @@ function fullCaption(caption: string, hashtags: string[]): string {
   return [caption.trim(), tags.join(" ")].filter(Boolean).join("\n\n");
 }
 
-/** Local file -> public URL, or a clear error explaining the missing step. */
-function mediaUrlOrError(fileOrUrl: string, label: string): { url?: string; error?: string } {
-  const url = resolveMediaUrl(fileOrUrl);
-  if (url) return { url };
-  return {
-    error:
-      `${label} "${fileOrUrl}" is a local file, and Instagram needs a public https URL ` +
-      `for it. Upload it to a public URL first (temporary hosting, S3, R2, etc.) and pass that URL, ` +
-      `or set IG_PUBLIC_BASE_URL in .env to a folder where this file is publicly served. ` +
-      `No Instagram call was made.`,
-  };
+/**
+ * Local file -> public URL, invisibly: a URL or IG_PUBLIC_BASE_URL
+ * file passes through; a local file is temp-uploaded to the backend
+ * (ticket from connect time) and deleted after posting. In dry-run
+ * nothing is uploaded — a placeholder URL simulates the flow, so a
+ * local-file dry-run test works single-go instead of failing.
+ */
+async function mediaUrlOrError(
+  fileOrUrl: string,
+  label: string,
+  account: Account,
+): Promise<{ url?: string; upload?: TempUpload; error?: string }> {
+  if (!canCallLiveFor(account)) {
+    const direct = resolveMediaUrl(fileOrUrl);
+    return { url: direct ?? `https://temp-upload.invalid/dry-run/${encodeURIComponent(label.toLowerCase())}` };
+  }
+  const r = await resolveMediaUrlWithUpload(fileOrUrl, label);
+  if (r.error || !r.upload) return { error: r.error ?? `Could not resolve ${label}.` };
+  return { url: r.upload.url, upload: r.upload };
+}
+
+/** True when this is a local file with no public URL — resumable-upload territory for video. */
+function isLocalOnlyFile(fileOrUrl: string): boolean {
+  return !isUrl(fileOrUrl) && !resolveMediaUrl(fileOrUrl);
+}
+
+/**
+ * Cover image for a reel. Public URL / IG_PUBLIC_BASE_URL / temp-upload
+ * ticket -> cover_url as before. A LOCAL cover with no ticket (the BYOA
+ * case) cannot be hosted anywhere safe, so the reel uses thumb_offset
+ * (a video frame) instead and the result carries a clear warning —
+ * never a silent drop, never a failed post over a cover.
+ */
+async function coverOrThumb(
+  cover: string,
+  account: Account,
+): Promise<{ coverUrl?: string; upload?: TempUpload; warning?: string; error?: string }> {
+  if (canCallLiveFor(account) && isLocalOnlyFile(cover) && !tempUploadAvailable()) {
+    return {
+      warning:
+        "The local cover image was NOT used: cover images need a public URL and this bridge has no temp-upload ticket " +
+        "(BYOA setup does not issue one). The reel uses a video frame as its cover instead. " +
+        "Pass a public https cover URL if you want a custom cover.",
+    };
+  }
+  const r = await mediaUrlOrError(cover, "Cover", account);
+  if (r.error) return { error: r.error };
+  return { coverUrl: r.url, upload: r.upload };
 }
 
 const ACCOUNT_PARAM_DESC =
@@ -104,6 +145,8 @@ async function publishFlow(args: {
   account: Account;
   containerParams: Record<string, string | number | boolean | undefined>;
   kind: string;
+  /** Local video file to send via Meta resumable upload instead of video_url. */
+  resumableFile?: string;
   /** Extra fields merged into the returned payload (warnings, notes). */
   extra?: Record<string, unknown>;
 }): Promise<{ content: { type: "text"; text: string }[] }> {
@@ -119,7 +162,14 @@ async function publishFlow(args: {
       ...(args.extra ?? {}),
     });
   }
-  const containerId = await createContainer(args.account, args.containerParams);
+  let containerId: string;
+  if (args.resumableFile) {
+    const session = await createResumableContainer(args.account, args.containerParams);
+    containerId = session.containerId;
+    await uploadResumableVideo(args.account, session.uploadUri, args.resumableFile);
+  } else {
+    containerId = await createContainer(args.account, args.containerParams);
+  }
   // Video containers need processing time; images are usually instant.
   await waitForContainer(args.account, containerId);
   const mediaId = await publishContainer(args.account, containerId);
@@ -134,11 +184,69 @@ async function publishFlow(args: {
   });
 }
 
+/** Payload-returning cores shared by MCP tools and the browser GUI. */
+export interface PostReelArgs {
+  file: string; caption?: string; hashtags?: string[];
+  cover?: string; comments_enabled?: boolean; account?: string;
+}
+export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string, unknown>> {
+  const args = { caption: "", hashtags: [] as string[], comments_enabled: true, ...argsIn };
+  const acct = accountOrError(args.account);
+  if (!acct.account) return { ok: false, error: acct.error };
+  const checks = [checkVideo(args.file), checkCaption(args.caption, args.hashtags)];
+  if (args.cover) checks.push(checkImage(args.cover));
+  const v = mergeResults(...checks);
+  if (!v.ok) return { ok: false, error: "Validation failed — no Instagram call was made.", details: v };
+  let cover: Awaited<ReturnType<typeof coverOrThumb>> = {};
+  if (args.cover) {
+    cover = await coverOrThumb(args.cover, acct.account);
+    if (cover.error) return { ok: false, error: cover.error, details: v };
+  }
+  const extra = cover.warning ? { cover_warning: cover.warning } : {};
+  const baseParams = {
+    media_type: "REELS",
+    cover_url: cover.coverUrl,
+    caption: fullCaption(args.caption, args.hashtags) || undefined,
+    thumb_offset: 0,
+  };
+  let videoUpload: TempUpload | undefined;
+  const unwrap = (r: { content: { text: string }[] }) => JSON.parse(r.content[0].text) as Record<string, unknown>;
+  try {
+    if (canCallLiveFor(acct.account) && isLocalOnlyFile(args.file)) {
+      try {
+        return unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: baseParams, resumableFile: args.file, extra }));
+      } catch (e) {
+        if (!(e instanceof ResumableUploadError) || !tempUploadAvailable()) throw e;
+      }
+    }
+    const video = await mediaUrlOrError(args.file, "Video", acct.account);
+    if (video.error) return { ok: false, error: video.error, details: v };
+    videoUpload = video.upload;
+    return unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: { ...baseParams, video_url: video.url }, extra }));
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e), details: v };
+  } finally {
+    await deleteTempUpload(videoUpload);
+    await deleteTempUpload(cover.upload);
+  }
+}
+
+export async function listPostsCore(args: { limit?: number; account?: string } = {}): Promise<Record<string, unknown>> {
+  const acct = accountOrError(args.account);
+  if (!acct.account) return { ok: false, error: acct.error };
+  try {
+    return { ok: true, account: publicAccount(acct.account), ...(await listMedia(acct.account, args.limit ?? 25)) as object, credentials: credentialsStatus() };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export function registerTools(server: McpServer, ctx: Ctx): void {
   server.tool(
     "post_reel",
     `${APPROVAL} Publish a Reel (video under 90 seconds, under 100 MB, vertical 1080x1920). ` +
-      `A cover image is required. The video must be a public https URL, or a local file when IG_PUBLIC_BASE_URL is set (see README).`,
+      `A cover image is required (a local cover is used when a temp-upload ticket exists; otherwise a video frame becomes the cover and the result warns). ` +
+      `The video may be a local file (uploaded directly to Meta) or a public https URL.`,
     {
       file: z.string().describe("Local path to the MP4/MOV video, or a public https video URL"),
       caption: z.string().default(""),
@@ -147,32 +255,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       comments_enabled: z.boolean().default(true),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
-    async (args) => {
-      ctx.poke();
-      const acct = accountOrError(args.account);
-      if (!acct.account) return fail(acct.error as string);
-      const v = mergeResults(checkVideo(args.file), checkImage(args.cover), checkCaption(args.caption, args.hashtags));
-      if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
-      const video = mediaUrlOrError(args.file, "Video");
-      if (video.error) return fail(video.error, v);
-      const cover = mediaUrlOrError(args.cover, "Cover");
-      if (cover.error) return fail(cover.error, v);
-      try {
-        return await publishFlow({
-          account: acct.account,
-          kind: "post_reel",
-          containerParams: {
-            media_type: "REELS",
-            video_url: video.url,
-            cover_url: cover.url,
-            caption: fullCaption(args.caption, args.hashtags) || undefined,
-            thumb_offset: 0,
-          },
-        });
-      } catch (e) {
-        return fail(e instanceof Error ? e.message : String(e), v);
-      }
-    },
+    async (args) => { ctx.poke(); return ok(await postReelCore(args)); },
   );
 
   server.tool(
@@ -190,7 +273,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       if (!acct.account) return fail(acct.error as string);
       const v = mergeResults(checkImage(args.file), checkCaption(args.caption, args.hashtags));
       if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
-      const img = mediaUrlOrError(args.file, "Image");
+      const img = await mediaUrlOrError(args.file, "Image", acct.account);
       if (img.error) return fail(img.error, v);
       try {
         return await publishFlow({
@@ -200,6 +283,8 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e), v);
+      } finally {
+        await deleteTempUpload(img.upload);
       }
     },
   );
@@ -223,13 +308,29 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         checkCaption(args.caption, []),
       );
       if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
-      const media = mediaUrlOrError(args.file, "Story media");
-      if (media.error) return fail(media.error, v);
       // Stories carry no caption via the Graph API — never pretend one was posted.
       const captionNote = args.caption.trim()
         ? { caption_ignored_warning: "Stories have no caption field in the Instagram Graph API, so the caption you passed was NOT posted. Put text on the image/video itself if you need words on the story." }
         : {};
+      let mediaUpload: TempUpload | undefined;
       try {
+        // Local story VIDEO: direct resumable upload, same as reels.
+        if (args.media_kind === "video" && canCallLiveFor(acct.account) && isLocalOnlyFile(args.file)) {
+          try {
+            return await publishFlow({
+              account: acct.account,
+              kind: "post_story",
+              containerParams: { media_type: "STORIES" },
+              resumableFile: args.file,
+              extra: captionNote,
+            });
+          } catch (e) {
+            if (!(e instanceof ResumableUploadError) || !tempUploadAvailable()) throw e;
+          }
+        }
+        const media = await mediaUrlOrError(args.file, "Story media", acct.account);
+        if (media.error) return fail(media.error, v);
+        mediaUpload = media.upload;
         return await publishFlow({
           account: acct.account,
           kind: "post_story",
@@ -241,6 +342,8 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e), v);
+      } finally {
+        await deleteTempUpload(mediaUpload);
       }
     },
   );
@@ -271,8 +374,6 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       const v = mergeResults(...checks);
       if (!v.ok) return fail("Validation failed — nothing was scheduled.", v);
       if (args.kind === "reel" && !args.cover) return fail("A reel needs a cover image. Pass 'cover'.", v);
-      const media = mediaUrlOrError(args.file, "Media");
-      if (media.error) return fail(media.error, v);
       if (!canCallLiveFor(acct.account)) {
         return ok({
           ok: true,
@@ -284,24 +385,68 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
           note: dryRunNote("schedule_post") + " In live mode this creates a container with published_at set.",
         });
       }
+      let mediaUpload: TempUpload | undefined;
+      let coverUpload: TempUpload | undefined;
       try {
         const containerParams: Record<string, string | number | boolean | undefined> = {
           caption: fullCaption(args.caption, args.hashtags) || undefined,
           published_at: args.publish_at,
         };
+        let coverWarning: string | undefined;
         if (args.kind === "reel") {
           containerParams.media_type = "REELS";
-          containerParams.video_url = media.url;
-          const cover = mediaUrlOrError(args.cover as string, "Cover");
+          const cover = await coverOrThumb(args.cover as string, acct.account);
           if (cover.error) return fail(cover.error, v);
-          containerParams.cover_url = cover.url;
-        } else {
-          containerParams.image_url = media.url;
+          containerParams.cover_url = cover.coverUrl;
+          coverUpload = cover.upload;
+          coverWarning = cover.warning;
         }
-        const containerId = await createContainer(acct.account, containerParams);
-        return ok({ ok: true, account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at, note: "Scheduled. Confirm it in the Instagram app's scheduled section — this bridge cannot list scheduled posts." });
+        // Local reel video: resumable direct upload (no ticket needed).
+        // The bytes live at Meta from now, so no 24h temp-file expiry —
+        // but an unpublished container itself may expire (~24h), hence
+        // the warning for far-future schedules below.
+        let containerId: string;
+        let usedResumable = false;
+        if (args.kind === "reel" && isLocalOnlyFile(args.file)) {
+          try {
+            const session = await createResumableContainer(acct.account, containerParams);
+            containerId = session.containerId;
+            await uploadResumableVideo(acct.account, session.uploadUri, args.file);
+            usedResumable = true;
+          } catch (e) {
+            if (!(e instanceof ResumableUploadError) || !tempUploadAvailable()) throw e;
+            const media = await mediaUrlOrError(args.file, "Media", acct.account);
+            if (media.error) return fail(media.error, v);
+            mediaUpload = media.upload;
+            containerParams.video_url = media.url;
+            containerId = await createContainer(acct.account, containerParams);
+          }
+        } else {
+          const media = await mediaUrlOrError(args.file, "Media", acct.account);
+          if (media.error) return fail(media.error, v);
+          mediaUpload = media.upload;
+          if (args.kind === "reel") containerParams.video_url = media.url;
+          else containerParams.image_url = media.url;
+          containerId = await createContainer(acct.account, containerParams);
+        }
+        const farFuture = new Date(args.publish_at).getTime() - Date.now() > 20 * 3600_000;
+        return ok({ ok: true, account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at,
+          ...(coverWarning ? { cover_warning: coverWarning } : {}),
+          note:
+            "Scheduled. Confirm it in the Instagram app's scheduled section — this bridge cannot list scheduled posts." +
+            (mediaUpload?.temporary && farFuture
+              ? " WARNING: the media was temp-uploaded and auto-deletes after 24 hours, but the publish time is further away — Instagram may fail to fetch it. Schedule within 24 hours, or pass a permanent public URL for later posts."
+              : "") +
+            (usedResumable && farFuture
+              ? " WARNING: the video was uploaded directly to Meta, but an unpublished container may expire after about 24 hours — for a publish time further away, check the scheduled section in the Instagram app, or schedule closer to the time."
+              : "") });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e), v);
+      } finally {
+        // Scheduled temp files must stay until Instagram fetches them at
+        // publish time (24h auto-delete is the backstop) — do not delete.
+        void mediaUpload;
+        void coverUpload;
       }
     },
   );
@@ -313,16 +458,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       limit: z.number().int().min(1).max(50).default(25),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
-    async (args) => {
-      ctx.poke();
-      const acct = accountOrError(args.account);
-      if (!acct.account) return fail(acct.error as string);
-      try {
-        return ok({ ok: true, account: publicAccount(acct.account), ...(await listMedia(acct.account, args.limit)) as object, credentials: credentialsStatus() });
-      } catch (e) {
-        return fail(e instanceof Error ? e.message : String(e));
-      }
-    },
+    async (args) => { ctx.poke(); return ok(await listPostsCore(args)); },
   );
 
   server.tool(
@@ -511,7 +647,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         count: accounts.length,
         note:
           accounts.length === 0
-            ? "No Instagram account is connected yet. Connect one with the one-click Instagram login (the installer website walks through it), or set IG_USER_ID and IG_ACCESS_TOKEN in .env for a single account."
+            ? "No Instagram account is connected yet. Double-click the bridge and click Connect Instagram in the dashboard (app team / invited testers now, public after Meta App Review), or use the dashboard's own-Meta-App setup."
             : "A post goes to the default account unless you pass 'account' on that one call. Nothing is ever posted to more than one account at once." + expiryWarning,
       });
     },

@@ -41,8 +41,8 @@ import {
   purgeExpired,
 } from "./dbAdapter.js";
 import { randomToken, hashToken, hashEquals, scrub, isLoopbackUrl, securityHeaders, RateLimiter } from "./security.js";
-import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, OAUTH_SCOPES } from "./oauth.js";
-import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
+import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES } from "./oauth.js";
+import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, refreshUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
 import { createStorageFromEnv } from "./storage.js";
 
 // ---------------------------------------------------------------------------
@@ -67,6 +67,10 @@ export const config = {
   trustProxy: (process.env.TRUST_PROXY || "false").toLowerCase() === "true",
   metaAppId: process.env.META_APP_ID || "",
   metaAppSecret: process.env.META_APP_SECRET || "",
+  // Facebook Login for Business configuration id (non-secret). When set,
+  // the dialog uses config_id (asset selection, no scope); when unset we
+  // fall back to the classic scope dialog and warn on every start.
+  metaConfigId: process.env.META_CONFIG_ID || "",
   apiVersion: process.env.META_API_VERSION || "v21.0",
   graphBase: process.env.META_GRAPH_BASE || "https://graph.facebook.com",
   oauthBase: process.env.META_OAUTH_BASE || "https://www.facebook.com",
@@ -157,6 +161,21 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
     return false;
   }
 
+  /**
+   * OAuth callback failure: browsers (the user arriving from Facebook)
+   * get a friendly HTML page; API clients that explicitly ask for JSON
+   * still get JSON. When the login state was verified, the HTML page
+   * also delivers the error to the local bridge listener so the
+   * dashboard stops waiting immediately.
+   */
+  function sendCallbackError(req, res, status, { code, title, message, returnTo = null, deliveryToken = null }) {
+    const accept = String(req.headers.accept || "");
+    if (accept.includes("application/json") && !accept.includes("text/html")) {
+      return sendJson(res, status, { error: code, message });
+    }
+    return sendHtml(res, status, renderCallbackErrorPage({ title, message, returnTo, deliveryToken, errorCode: code }));
+  }
+
   async function handler(req, res) {
     const u = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
     const path = u.pathname;
@@ -178,6 +197,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
             "GET /oauth/instagram/start?return_to=http://127.0.0.1:8791/oauth-result",
             "GET /oauth/instagram/callback",
             "POST /media/ticket",
+            "POST /media/ticket/refresh",
             "PUT /media/upload",
             "GET /media/:id",
             "DELETE /media/:id",
@@ -212,12 +232,16 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
         // splits it out and verifies it against the stored hash. Meta sees
         // a random bearer for a loopback POST, never an Instagram token.
         const metaState = `${state}.${deliveryToken}`;
+        if (!config.metaConfigId) {
+          logger("WARN", "META_CONFIG_ID is not set — using the legacy scope dialog (no business-asset selection; portfolio-administered Pages can be missed). Create a Facebook Login for Business configuration and set META_CONFIG_ID. See backend/README.md 'Meta App settings'.");
+        }
         const authUrl = buildAuthUrl({
           oauthBase: config.oauthBase,
           appId: config.metaAppId,
           apiVersion: config.apiVersion,
           redirectUri: redirectUri(config.publicUrl, config.apiVersion),
           state: metaState,
+          configId: config.metaConfigId || undefined,
         });
         logger("INFO", "oauth start", { state: state.slice(0, 8) });
         res.writeHead(302, { ...securityHeaders(), Location: authUrl });
@@ -231,24 +255,43 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
         const metaState = u.searchParams.get("state") || "";
         const [state, deliveryToken] = metaState.split(".");
         const metaError = u.searchParams.get("error");
-        if (metaError) {
-          return sendHtml(res, 400, `<h1>Instagram connection cancelled</h1><p>Meta said: ${escapeHtml(u.searchParams.get("error_description") || metaError)}</p><p>Close this tab and try again from the installer.</p>`);
-        }
-        if (!code || !state || !deliveryToken) {
-          return sendJson(res, 400, { error: "missing_code_or_state", message: "Meta did not return a code and state. Start again from the installer." });
+        if (!state || !deliveryToken || (!code && !metaError)) {
+          return sendCallbackError(req, res, 400, {
+            code: "missing_code_or_state",
+            title: "Instagram connection did not finish",
+            message: "Facebook did not return a complete approval. Start again from the bridge dashboard — never reuse a callback link.",
+          });
         }
         const row = await consumeOAuthState(db, state);
         if (!row) {
-          return sendJson(res, 400, {
-            error: "invalid_or_expired_state",
-            message: "This login link is unknown, already used, or older than 10 minutes. Start again from the installer — never reuse a callback URL.",
+          return sendCallbackError(req, res, 400, {
+            code: "invalid_or_expired_state",
+            title: "This login link has expired",
+            message: "This login link is unknown, already used, or older than 10 minutes. Start again from the bridge dashboard — never reuse a callback link.",
           });
         }
         // The delivery token must match the hash stored at /start — a
         // callback URL copied from someone else's login cannot deliver
         // a token to this user's installer.
         if (!hashEquals(hashToken(deliveryToken), row.delivery_token_hash)) {
-          return sendJson(res, 400, { error: "bad_delivery_token", message: "The delivery token does not match this login. Start again from the installer." });
+          return sendCallbackError(req, res, 400, {
+            code: "bad_delivery_token",
+            title: "Instagram connection did not finish",
+            message: "This approval does not match the connection started on your PC. Start again from the bridge dashboard.",
+          });
+        }
+        // State + delivery token verified from here on: failures can be
+        // delivered to the local bridge so its dashboard stops waiting.
+        if (metaError) {
+          const detail = u.searchParams.get("error_description") || metaError;
+          logger("WARN", "oauth cancelled at Meta", { error: metaError });
+          return sendCallbackError(req, res, 400, {
+            code: "oauth_cancelled",
+            title: "Instagram connection cancelled",
+            message: `Facebook said: ${detail}. If you cancelled by mistake, just try again and approve your Page and Instagram account.`,
+            returnTo: row.return_to,
+            deliveryToken,
+          });
         }
         let result;
         try {
@@ -260,12 +303,19 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
               appId: config.metaAppId,
               appSecret: config.metaAppSecret,
               redirectUri: redirectUri(config.publicUrl, config.apiVersion),
+              logger,
             },
             code,
           );
         } catch (err) {
           logger("ERROR", "oauth exchange failed", { message: err.message });
-          return sendJson(res, 502, { error: "meta_exchange_failed", message: `Meta refused the exchange: ${err.message}` });
+          return sendCallbackError(req, res, 502, {
+            code: "meta_exchange_failed",
+            title: "Instagram connection did not finish",
+            message: err.message,
+            returnTo: row.return_to,
+            deliveryToken,
+          });
         }
         await completeOAuthState(db, row.state, result.igUserId);
         logger("INFO", "oauth success", { ig: result.igUsername || result.igUserId });
@@ -285,7 +335,23 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
         if (!ticket) {
           return sendJson(res, 401, { error: "bad_delivery_token", message: "Delivery token is unknown or its OAuth finished over 24h ago. Reconnect Instagram from the installer." });
         }
-        return sendJson(res, 201, { upload_ticket: ticket.ticket, expires_at: new Date(ticket.expiresAt).toISOString(), max_uploads: ticket.maxUploads });
+        return sendJson(res, 201, { upload_ticket: ticket.ticket, expires_at: new Date(ticket.expiresAt).toISOString(), max_uploads: ticket.maxUploads, refresh_token: ticket.refreshToken, refresh_expires_at: new Date(ticket.refreshExpiresAt).toISOString() });
+      }
+
+      // --- Upload ticket refresh (rotating credential) -----------------------
+      if (method === "POST" && path === "/media/ticket/refresh") {
+        if (rateLimited(req, res, "ticket")) return;
+        let body;
+        try {
+          body = await readJsonBody(req);
+        } catch {
+          return sendJson(res, 400, { error: "invalid_json", message: "Send JSON: { refresh_token }." });
+        }
+        const ticket = await refreshUploadTicket(db, body.refresh_token);
+        if (!ticket) {
+          return sendJson(res, 401, { error: "bad_refresh_token", message: "Refresh credential is unknown, expired, already used, or the daily ticket limit is reached. Reconnect Instagram once to get a fresh one." });
+        }
+        return sendJson(res, 201, { upload_ticket: ticket.ticket, expires_at: new Date(ticket.expiresAt).toISOString(), max_uploads: ticket.maxUploads, refresh_token: ticket.refreshToken, refresh_expires_at: new Date(ticket.refreshExpiresAt).toISOString() });
       }
 
       // --- Temp media upload / serve / delete ---------------------------------
@@ -331,10 +397,6 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
   }
 
   return { handler, limiter };
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 // ---------------------------------------------------------------------------

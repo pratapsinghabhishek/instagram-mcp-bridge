@@ -23,17 +23,17 @@ export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // state usable for 10 minutes
 export const OAUTH_COMPLETION_TTL_MS = 24 * 60 * 60 * 1000; // ticket trade window
 export const UPLOAD_TICKET_TTL_MS = 24 * 60 * 60 * 1000;
 export const UPLOAD_TICKET_MAX_UPLOADS = 5;
+export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // sliding, rotates on use
 
-const MIGRATION = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", "001_init.sql"),
-  "utf8",
+const MIGRATIONS = ["001_init.sql", "002_refresh_tokens.sql"].map((f) =>
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", f), "utf8"),
 );
 
 export function openDb(dbPath) {
   const abs = resolve(dbPath);
   mkdirSync(dirname(abs), { recursive: true });
   const db = new DatabaseSync(abs);
-  db.exec(MIGRATION);
+  for (const m of MIGRATIONS) db.exec(m);
   return db;
 }
 
@@ -141,6 +141,47 @@ export function consumeUploadTicketUse(db, ticket) {
 }
 
 // ---------------------------------------------------------------------------
+// Refresh credentials (rotating, single-use — see media.js)
+// ---------------------------------------------------------------------------
+
+export function createRefreshToken(db, { token, igUserIdHash }) {
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO refresh_tokens (token_hash, ig_user_id_hash, created_at, expires_at)
+     VALUES (?, ?, ?, ?)`,
+  ).run(hashToken(token), igUserIdHash, now, now + REFRESH_TOKEN_TTL_MS);
+  return { token, expiresAt: now + REFRESH_TOKEN_TTL_MS };
+}
+
+/** Row in ANY state (active / revoked / expired) or null — reuse
+ *  detection needs to see revoked rows, so no filtering here. */
+export function getRefreshToken(db, token) {
+  return db.prepare(
+    `SELECT token_hash, ig_user_id_hash, created_at, expires_at, revoked_at
+     FROM refresh_tokens WHERE token_hash = ?`,
+  ).get(hashToken(token)) ?? null;
+}
+
+/** Atomically revoke one active, unexpired credential (rotation).
+ *  Returns the row, or null when it was already revoked/expired/unknown. */
+export function rotateRefreshToken(db, token) {
+  const row = db.prepare(
+    `UPDATE refresh_tokens SET revoked_at = ?
+     WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+     RETURNING ig_user_id_hash`,
+  ).get(Date.now(), hashToken(token), Date.now());
+  return row ?? null;
+}
+
+/** Revoke every active credential for a user (reuse detected). */
+export function revokeRefreshTokensForUser(db, igUserIdHash) {
+  return db.prepare(
+    `UPDATE refresh_tokens SET revoked_at = ?
+     WHERE ig_user_id_hash = ? AND revoked_at IS NULL`,
+  ).run(Date.now(), igUserIdHash).changes;
+}
+
+// ---------------------------------------------------------------------------
 // Temp media index
 // ---------------------------------------------------------------------------
 
@@ -209,5 +250,8 @@ export function purgeExpired(db, now = Date.now()) {
     `DELETE FROM oauth_states WHERE completed_at IS NOT NULL AND completed_at < ?`,
   ).run(now - OAUTH_COMPLETION_TTL_MS).changes;
   const tickets = db.prepare(`DELETE FROM upload_tickets WHERE expires_at <= ?`).run(now).changes;
-  return { states, completed, tickets };
+  // Expired refresh rows only — revoked-but-unexpired rows must stay
+  // so reuse of a rotated credential is still detected.
+  const refresh = db.prepare(`DELETE FROM refresh_tokens WHERE expires_at <= ?`).run(now).changes;
+  return { states, completed, tickets, refresh };
 }

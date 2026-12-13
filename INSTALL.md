@@ -42,7 +42,7 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
   (`dist-package/`) instead. `uninstall.html` IS in the release —
   put it next to the program file.
 - No VirusTotal / Defender scan submissions yet. No Meta App
-  Review yet — other users cannot connect until it passes.
+  Review yet — other users use the guided --setup (own Meta App) until it passes.
 
 ## The user flow (non-tech, one click)
 
@@ -58,25 +58,29 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
 5. Double-click the downloaded file.
    - **Windows:** SmartScreen will warn ("Windows protected your
      PC") because the file is unsigned. Check the file name and the
-     checksum first, then More info → Run anyway. (Doing the
-     self-signed certificate trust step in the wizard first helps
-     trust, but it does not remove the SmartScreen warning.)
+     checksum first, then More info → Run anyway. **Do not import
+     any self-signed certificate into your PC's trusted root store**
+     — that is a big trust decision, it does not remove the
+     SmartScreen warning, and we no longer ask anyone to do it.
+     The checksum is the check that matters.
    - **Mac:** Gatekeeper will block it at first ("cannot be opened
      because the developer cannot be verified"). Right-click the
      file and choose Open, or use System Settings → Privacy &
      Security → Open Anyway.
    - **Linux:** `chmod +x` the file first, then run it.
-6. The program runs the bridge. With no settings it runs in
-   dry-run mode (safe — nothing is posted). Your settings live in
-   `config.json` (or `.env`) in the SAME folder as the program file.
-7. Connect Instagram once (see "How to connect Instagram" below) —
-   that part needs a few steps because Meta requires them, not because
-   of us. After that, just tell your AI "post this reel".
-
-The bridge says, in plain words, on its first screen:
-> "This installs a temporary local server on your PC. It only talks to
-> Instagram (to post for you) and to your AI on this PC. Your Instagram
-> token stays on your PC. Nothing is uploaded anywhere else."
+6. **Double-clicking opens a dashboard in your browser** — status,
+   step-by-step Instagram setup (your own Meta App), the AI config
+   to copy, and a test/post card. It runs only on this PC
+   (127.0.0.1) and closes itself after 15 minutes idle; keep the
+   small console window open while using it. Tech users: `--status`
+   is the terminal screen, `--gui` forces the dashboard,
+   `--list-tools` prints the 12 tools.
+   With no settings it runs in dry-run mode (safe — nothing is
+   posted). Your settings live in `config.json` (or `.env`) in the
+   SAME folder as the program file.
+7. Connect Instagram once (see "How to connect Instagram" below)
+   and add the bridge to your AI's MCP config (see "How to connect
+   your AI"). After that, just tell your AI "post this reel".
 
 Note: a full wrapped installer (shortcuts, auto-start question at
 install, uninstall entry in Settings → Apps) is still to come — it
@@ -165,57 +169,72 @@ handles startup mode and uninstall for you.
 - For now Linux users get the single-file program
   (`instagram-mcp-bridge-v1.0.0-linux-x64`) — `chmod +x` and run it.
 
-## How to connect Instagram (one-time, a few steps — Meta requires this)
+## How to connect Instagram (one-time)
 
-The easy way (recommended): use the **one-click login** on the
-installer website. It opens Meta's login, you approve, and the
-bridge saves the account itself — you never paste a token anywhere.
-Adding a second account works the same way.
+**One-click (app team / invited testers now, public after Meta App
+Review):** double-click the program and click **Connect Instagram**
+in the dashboard (or run `--connect`), then approve your Page and
+Instagram account on Facebook. No Meta App of your own, no token to
+copy.
 
-The manual way (only if the login does not work for you):
-1. Instagram account → **Business or Creator**, connected to a
-   Facebook Page (in the Instagram app).
-2. Meta App at https://developers.facebook.com → create an app, add
-   the **Instagram Graph API** product.
-3. Permissions: `instagram_basic`, `instagram_content_publish`,
-   `instagram_manage_insights`, `pages_read_engagement`,
-   `pages_show_list`.
-4. Generate a **long-lived access token** (~60 days) and copy your
-   Instagram Business Account id (`IG_USER_ID`).
-5. Save the two values in `config.json` (or `.env`) next to the
-   program file. They are saved only on your PC — never uploaded,
-   never pasted in chat.
-6. Test safe first: run the program with `--list-tools` and ask
-   your AI for a dry-run `list_posts` check. Only then switch to
-   live posting — and only after you approve each exact video +
-   caption.
+**Alternative (~10-15 minutes):** run the guided setup and follow it
+step by step:
 
-## How to connect your AI (easy)
+```
+<program file> --setup
+```
 
-- **Local AI (Claude Code / Codex / VS Code, same PC):** the installer
-  asks which AI you use and adds the bridge to its MCP config for you.
-  No typing. The AI then launches the bridge itself when you ask it
-  to post.
-- **ChatGPT desktop app (if it supports MCP):** same — the installer
-  adds the same setting there.
-- **ChatGPT web chat:** it cannot join a local MCP directly. Use the
-  Codex CLI on your PC (which can), or the HTTP mode over Tailscale
-  (the installer sets this up if you pick it). This limit is Meta /
-  OpenAI's, not ours — the website says so plainly.
+You create your **own free Meta App** and connect your **own**
+Instagram account — for your own account Meta needs no review and no
+business documents. The wizard covers: Business/Creator account +
+Facebook Page link, creating the app (Business type; no
+Instagram/Facebook/Meta words in the name), adding the Instagram and
+Facebook Login products, pasting one fixed local redirect URI
+(`http://localhost:18787/oauth/callback`) into Facebook Login
+settings. Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 5 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then enter your App ID + App Secret and click
+**Connect with my app** — Facebook requests the 5 permissions itself,
+you approve your Page and Instagram account, and the bridge receives
+a ~60-day token (secret used once, never saved). No Graph API
+Explorer, no token copy-paste. It finds and
+verifies your account read-only before saving anything; the token
+goes to your OS secure store where possible. Re-run `--setup` any
+time to refresh the token — other accounts/settings are preserved.
+
+One-click login (`--connect`, no app of your own) works now for the
+app team and invited testers; public access opens after Meta App
+Review. Until then, other users use `--setup`.
+
+First test safe: after setup, ask your AI to "list my Instagram
+posts" (read-only). Real posts still need your approval each time.
+
+## How to connect your AI
+
+Open the dashboard (double-click the program) → **Connect your AI**:
+
+- **On this computer:** installed tools (Claude Code, Codex,
+  VS Code / Copilot, Cursor, Claude Desktop, Gemini CLI, Windsurf)
+  are detected automatically. Click **Add** — a backup of that
+  tool's config is saved first, only the bridge entry is added, and
+  **Remove** undoes it. Restart the AI tool afterwards. No secret
+  is written into any AI config.
+- **Web AI (Claude.ai / ChatGPT / Gemini):** coming soon — browser
+  AIs need a secure web link to this PC, which is being built next.
+  It will work via Server URL + OAuth sign-in (exact plan limits
+  to be verified live).
+- **Any other AI:** copy the prompt card to your AI (it writes the
+  caption, you paste it into the dashboard post form), or copy the
+  manual MCP config block into any MCP tool yourself.
 - **Remote AI (cloud Muse):** HTTP mode over Tailscale, with a secret
   token. Never expose the bridge port to the public internet.
 
-Copy-paste card for the website (the user asked for this): the
-installer website has a card that says "Copy and paste this prompt to
-your AI to summarise what this bridge can do" — the prompt is:
-> "Explain in my language, simply, what the Instagram MCP Bridge on
-> my PC does, what it can post, what it cannot do, and how I uninstall
-> it." — their own AI then explains it in their own language.
-
 ## Change the startup mode later (any time, no reinstall)
 
-You picked a mode at install, but you can change your mind any time
-— tell any AI "switch the bridge to auto-start" (or "to on-demand").
+There is no mode question at install in v1.0.0 (default is
+on-demand), and honest gap: auto-start needs `wake-helper.js` next
+to the bridge, which is **not** inside the single-file download —
+so for download users auto-start does not work yet. Where the wake
+helper is present, tell any AI "switch the bridge to auto-start"
+(or "to on-demand") to change mode any time.
 The AI must ask you Yes/No first; only after you say Yes does the
 switch happen, instantly, with no reinstall. The mode is saved in
 `config.json` (`startup_mode`) and the OS auto-start entry is
@@ -238,8 +257,9 @@ saved and the AI tells you exactly what failed. See README.md
 3. You see **"Thank you for using us"**. The bridge, wake helper and
    auto-start are gone. Your Instagram posts stay on Instagram.
 
-You can also uninstall the normal way (Windows: Settings → Apps →
-Instagram MCP Bridge → Uninstall), which opens the same two steps.
+In v1.0.0 there is no Settings → Apps entry (no wrapped installer
+yet) — after the two steps above, delete the program file and its
+folder by hand.
 
 ## Advanced / developers (this is the only place with commands)
 

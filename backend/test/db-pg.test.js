@@ -32,6 +32,10 @@ import {
   recordDownload,
   downloadStats,
   purgeExpired,
+  createRefreshToken,
+  getRefreshToken,
+  rotateRefreshToken,
+  revokeRefreshTokensForUser,
 } from "../src/db-pg.js";
 import { hashToken } from "../src/security.js";
 
@@ -51,6 +55,7 @@ after(async () => {
   await pool.query(`DELETE FROM upload_tickets WHERE ig_user_id_hash = 'pg-aabbcc'`);
   await pool.query(`DELETE FROM media_files WHERE media_id LIKE 'pg-%'`);
   await pool.query(`DELETE FROM download_counts WHERE version = 'pg-test-1.0.0'`);
+  await pool.query(`DELETE FROM refresh_tokens WHERE ig_user_id_hash = 'pg-refresh-user'`);
   await closeDb(pool);
 });
 
@@ -131,4 +136,15 @@ it("pg: purgeExpired removes stale states and tickets", async () => {
   // hashToken is what the adapter stores — the plain ticket is never in the DB.
   const { rows } = await pool.query("SELECT ticket_hash FROM upload_tickets WHERE ticket_hash = $1", [hashToken("pg-tick-1")]);
   assert.equal(rows.length, 1);
+});
+
+it("pg: refresh credential rotates once, reuse revokes family", async () => {
+  await createRefreshToken(pool, { token: "pg-refresh-1", igUserIdHash: "pg-refresh-user" });
+  const row = await getRefreshToken(pool, "pg-refresh-1");
+  assert.ok(row && !row.revoked_at);
+  assert.ok(await rotateRefreshToken(pool, "pg-refresh-1"));
+  assert.equal(await rotateRefreshToken(pool, "pg-refresh-1"), null);
+  await createRefreshToken(pool, { token: "pg-refresh-2", igUserIdHash: "pg-refresh-user" });
+  await revokeRefreshTokensForUser(pool, "pg-refresh-user");
+  assert.ok((await getRefreshToken(pool, "pg-refresh-2")).revoked_at);
 });

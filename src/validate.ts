@@ -11,7 +11,7 @@
  * — it never silently pretends the check passed.
  */
 import { statSync, existsSync } from "node:fs";
-import { extname, basename } from "node:path";
+import { extname, basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 export const MAX_FILE_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -25,26 +25,38 @@ export interface ValidationResult {
   info: Record<string, unknown>;
 }
 
-function probeMedia(file: string): { duration?: number; width?: number; height?: number } {
-  try {
-    const out = execFileSync(
-      "ffprobe",
-      ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file],
-      { encoding: "utf-8", timeout: 15_000 },
-    );
-    const j = JSON.parse(out) as {
-      format?: { duration?: string };
-      streams?: Array<{ width?: number; height?: number; codec_type?: string }>;
-    };
-    const video = j.streams?.find((s) => s.codec_type === "video");
-    return {
-      duration: j.format?.duration ? Number(j.format.duration) : undefined,
-      width: video?.width,
-      height: video?.height,
-    };
-  } catch {
-    return {};
+function probeMedia(file: string): { duration?: number; width?: number; height?: number; ffprobeMissing?: boolean } {
+  // Prefer an ffprobe bundled next to the bridge executable (the
+  // installer can ship one so the 90s check always runs), then PATH.
+  const exeDir = dirname(process.execPath);
+  const candidates = [
+    join(exeDir, process.platform === "win32" ? "ffprobe.exe" : "ffprobe"),
+    "ffprobe",
+  ];
+  for (const bin of candidates) {
+    try {
+      const out = execFileSync(
+        bin,
+        ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file],
+        { encoding: "utf-8", timeout: 15_000, windowsHide: true },
+      );
+      const j = JSON.parse(out) as {
+        format?: { duration?: string };
+        streams?: Array<{ width?: number; height?: number; codec_type?: string }>;
+      };
+      const video = j.streams?.find((s) => s.codec_type === "video");
+      return {
+        duration: j.format?.duration ? Number(j.format.duration) : undefined,
+        width: video?.width,
+        height: video?.height,
+      };
+    } catch (e) {
+      // ENOENT = this candidate does not exist; try the next one.
+      // Any other failure = ffprobe ran but could not read the file.
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return {};
+    }
   }
+  return { ffprobeMissing: true };
 }
 
 export function isUrl(value: string): boolean {
@@ -110,7 +122,11 @@ export function checkVideo(file: string, opts: { requireCover?: boolean } = {}):
         );
       }
     } else {
-      r.warnings.push("ffprobe not found — duration could not be checked locally. Install ffmpeg/ffprobe to enforce the 90-second check, and keep the video under 90s.");
+      r.warnings.push(
+        probe.ffprobeMissing
+          ? "Duration could not be checked: ffprobe is not installed on this PC (the bridge still posts; Instagram rejects reels over 90s). Keep the video under 90 seconds, or install ffmpeg to enable the local check."
+          : "Duration could not be read from this file (ffprobe could not parse it) — the bridge still posts, but Instagram rejects reels over 90s and may reject a damaged file. Check the video plays correctly and is under 90 seconds.",
+      );
     }
     if (probe.width && probe.height) {
       r.info.width = probe.width;

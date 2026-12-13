@@ -7,11 +7,22 @@ Instagram and read insights — without opening the Instagram app.
 subtitles, titles, audio gaps or visual quality is a separate project.
 This bridge checks size / duration / ratio / caption length only, then posts.
 
-**Local only:** this creates a **temporary local server on your PC**.
-There is no cloud server in v1. When it is off, nothing runs and nothing
-is uploaded anywhere. Your Instagram token stays in a file on your PC
-(`.env`, git-ignored) — it is never sent to the AI, never pasted in chat,
-and never shared with another user.
+**Local bridge:** this creates a **temporary local server on your PC**.
+When it is off, nothing runs. Your Instagram token stays in a file on
+your PC (`.env` / `config.json`, git-ignored) — it is never sent to the
+AI, never pasted in chat, and never shared with another user. A small
+hosted backend exists only for the one-click Instagram login delivery
+and temporary media URLs; it never stores your token (see "Backend").
+
+> **Honest current status (2026-12-13):** one-click "Connect
+> Instagram" works now for the app team and invited testers; public
+> access for other creators opens after Meta App Review. Until then,
+> other users run the guided `--setup` wizard and connect their own
+> Meta App (about 10-15 minutes, no review needed for your own
+> account; see "How Instagram connects"). The
+> v1.0.0 program files have not been run on a real Windows PC or Mac
+> yet, the wake helper is not inside the single-file download, and
+> posting a local file still needs a public URL (below).
 
 ## The 12 tools (v1 — 8 posting/reading + 1 uninstall + 1 startup switch + 2 account selection)
 
@@ -55,13 +66,27 @@ not a file on your PC. So:
   URL from it, **or**
 - In dry-run mode the bridge simulates the post and tells you exactly
   what URL it would have used.
-If neither is set, the tool fails with a clear message and **no
-Instagram call is made**. A temporary-upload helper is planned later, not v1.
+- **Local VIDEO files just work** (reels, story videos, scheduled
+  reels): the bridge uploads the bytes directly to Meta using Meta's
+  resumable-upload flow — no public URL, no backend, no ticket. This
+  includes BYOA `--setup` users. A local cover image is used only when
+  a temp-upload ticket exists; otherwise a video frame becomes the
+  cover and the result says so.
+- Local **image** files (feed photo, story image, cover) still need a
+  public URL: if you connected via `--connect`, the bridge
+  temp-uploads them through the backend invisibly (ticket issued at
+  connect, auto-renewed by a rotating refresh credential) and deletes
+  the file right after posting. BYOA users pass a public https URL or
+  set `IG_PUBLIC_BASE_URL` for images.
+If none of these apply, the tool fails with a clear message and **no
+Instagram call is made**.
 
 ## Two modes — how it runs on your PC
 
 ### Mode 1 (recommended): auto-start wake helper — 5–10 MB RAM
-`wake-helper.js` is a tiny, zero-dependency listener. When your PC is on
+The wake listener is built into the program (`--wake` mode; auto-start
+entries run the program itself that way). `wake-helper.js` is the same
+listener as a standalone file for source installs. When your PC is on
 it uses only ~5–10 MB RAM. A remote AI sends it a secret wake signal,
 it starts the full bridge for a short time, and the bridge shuts itself
 off after **5 minutes idle** (`IDLE_TIMEOUT_MINUTES`). The AI can also
@@ -71,7 +96,8 @@ needs the secret token — never expose the PC directly to the public
 internet; Tailscale only.
 
 ```bash
-node wake-helper.js          # listener on :8787 (this PC + Tailscale, token-gated)
+<program> --wake             # listener on :8787 (this PC + Tailscale, token-gated)
+node wake-helper.js          # same, for source installs
 curl http://127.0.0.1:8787/status
 curl -X POST http://127.0.0.1:8787/wake -H "Content-Type: application/json" -d '{"token":"<WAKE_SECRET>"}'
 ```
@@ -134,15 +160,12 @@ How accounts are stored: `config.json` holds an `accounts` list of
 `.env` (`IG_USER_ID` / `IG_ACCESS_TOKEN`) is used as the default —
 nothing about the old single-account setup changes.
 
-How a second account gets added: only through the one-click Instagram
-login, which delivers its token straight to this PC. There is no tool
-that adds an account with a pasted token — never paste a token in
-chat, and never send one to the AI.
-
-How a second account gets added, in practice: connect it once with
-the one-click Instagram login on the installer website. The installer
-opens the login, you approve on Meta, and the bridge saves the new
-account itself — you never edit a file. If that account was already
+How a second account gets added: through the dashboard — one-click
+**Connect Instagram** (team/testers now, public after App Review) or
+the own-Meta-App setup. There is no tool that adds an account with a
+pasted token — never paste a token in chat, and never send one to
+the AI. You approve on Meta and the bridge saves the new account
+itself — you never edit a file. If that account was already
 connected before, reconnecting just refreshes its token. Your
 previous default account stays the default unless you ask your AI
 to change it.
@@ -162,7 +185,15 @@ for developers — see "Advanced / developers" at the bottom.
    Linux), click **Download**. One program file downloads (see
    INSTALL.md for the exact names and the honest warnings).
 2. Put the file in its own folder, with `uninstall.html` next to it.
-   Double-click the file to run it.
+   **Double-clicking opens a dashboard in your browser** (status,
+   guided Instagram setup, AI config to copy, test/post card) served
+   locally from this PC only. Keep the small console window open while
+   you use it; it closes itself after 15 minutes idle. Tech users can
+   run `--status` for the terminal screen or `--gui` to force the
+   dashboard. Your AI still launches the bridge silently over MCP
+   after you add it to the AI's config.
+   `--list-tools` prints the 12 tools. Your AI launches it
+   for you after you add it to the AI's MCP config (below).
    - **Windows:** SmartScreen will warn because the file is unsigned
      — check the SHA-256 checksum first, then More info → Run anyway.
    - **macOS:** Gatekeeper will block it at first — right-click the
@@ -172,13 +203,13 @@ for developers — see "Advanced / developers" at the bottom.
    is posted). Your AI can switch startup mode for you later
    (`set_startup_mode`) — there is no auto-start question at install
    in v1.0.0, and no Start-menu shortcut yet.
-4. Connect Instagram once (below). After that, just tell your AI
-   "post this reel".
+4. Connect Instagram once (below — read the honest status note at
+   the top first) and add the bridge to your AI's MCP config. After
+   that, just tell your AI "post this reel".
 
 Full installer plan (how the one-click file is made, what it installs,
 per-OS packaging, and what v1.0.0 actually ships): see **INSTALL.md**.
-v1.0.0 single-file programs are built (release files staged in
-`release-v1.0.0/`, GitHub Release to be created). The Windows file is
+v1.0.0 single-file programs are published on GitHub Releases. The Windows file is
 unsigned and the macOS files are not notarised — see **SECURITY.md**
 (code signing is still a launch blocker for a zero-warning launch).
 A wrapped installer (Inno Setup / .dmg / .deb) is still pending.
@@ -218,28 +249,54 @@ duration locally and says so.
 
 ## How any AI connects
 
-### A. Local AI — Claude Code / Codex / VS Code (same PC, stdio)
-The AI launches the bridge on demand. No port, no token, no always-on
-server. Add to the AI's MCP config:
+The dashboard's **Connect your AI** card has three sections:
+**On this computer** (one-click Add for installed tools),
+**Web AI** (Claude.ai / ChatGPT / Gemini — coming soon, see below),
+and **Any other AI** (copy-paste prompt + manual config).
+
+### A. Local AI — on this computer (stdio, one-click)
+The dashboard detects Claude Code, Codex, VS Code / Copilot, Cursor,
+Claude Desktop, Gemini CLI and Windsurf (best-effort). Click **Add**
+and the bridge is merged into that tool's user config — a timestamped
+backup is saved first, only the `instagram-bridge` entry is touched,
+and **Remove** undoes it. A config file that cannot be parsed is
+never overwritten. No secret goes into any AI config; your Instagram
+token stays in the bridge's OS credential store. Restart the AI tool
+after adding.
+
+Manual alternative — point `command` straight at the program file:
 
 ```json
 {
   "mcpServers": {
     "instagram-posting": {
-      "command": "node",
-      "args": ["/path/to/instagram-mcp-bridge/dist/index.js"],
+      "command": "/path/to/instagram-mcp-bridge-v1.0.0-win-x64.exe",
       "env": { "IG_DRY_RUN": "true" }
     }
   }
 }
 ```
 
-- **Claude Code:** `claude mcp add instagram-posting -- node /path/to/instagram-mcp-bridge/dist/index.js`
-- **Codex:** add the same block to `~/.codex/config.toml` under `[mcp_servers.instagram-posting]`
-- **VS Code / Copilot:** add it to the workspace `.vscode/mcp.json`
-- **ChatGPT desktop app (if it supports MCP):** same stdio block in its
-  MCP settings. ChatGPT **web chat** cannot join a local MCP directly —
-  it needs the HTTP mode below (or the Codex CLI, which can).
+Developers running from source use `"command": "node"` with
+`"args": ["/path/to/instagram-mcp-bridge/dist/index.js"]` instead.
+
+- **Claude Code:** `claude mcp add --scope user instagram-bridge -- /path/to/program`
+- **Codex:** `[mcp_servers.instagram-bridge]` in `~/.codex/config.toml`
+- **VS Code / Copilot:** `~/.copilot/mcp-config.json` (`mcpServers`) or the
+  VS Code user `mcp.json` (`servers`)
+- **Cursor:** `~/.cursor/mcp.json` · **Claude Desktop:** its
+  `claude_desktop_config.json` · **Gemini CLI:** `~/.gemini/settings.json`
+  · **Windsurf:** `~/.codeium/windsurf/mcp_config.json` (best-effort)
+
+### Web AI — Claude.ai / ChatGPT / Gemini (coming soon)
+Browser AIs connect from their own servers, so they need a secure
+public HTTPS link to this PC plus OAuth sign-in. That relay is the
+next build — it is **not available yet**. Planned order: Claude.ai
+first, then Gemini and ChatGPT — you will paste a Server URL and
+approve with OAuth sign-in (exact plan limits to be verified live).
+Until then, use a
+local AI above, or the dashboard's copy-paste prompt card: your AI
+writes the caption, you paste it into the dashboard post form.
 
 ### B. Remote AI — HTTP via Tailscale (e.g. cloud Muse)
 1. On the PC, run the bridge: `node dist/index.js --http --port 8788`
@@ -250,33 +307,50 @@ server. Add to the AI's MCP config:
    `X-MCP-Token: <MCP_SECRET_TOKEN>` from `.env`.
 4. Never expose port 8788 to the public internet — Tailscale only.
 
-## How Instagram connects (one-time setup — needs Abhishek)
+## How Instagram connects (one-time setup)
 
-1. **Instagram account:** switch `@stud.playz` (or the account to post
-   from) to **Business or Creator** in the Instagram app, and connect it
-   to a Facebook Page.
-2. **Meta App:** at https://developers.facebook.com — create an app,
-   add the **Instagram Graph API** product.
-3. **Permissions to request:** `instagram_basic`,
-   `instagram_content_publish`, `instagram_manage_insights`,
-   `pages_read_engagement`, `pages_show_list`.
-4. **Get a token:** in the App Dashboard / Graph API Explorer, generate
-   a **long-lived User access token** for the Page, then get the
-   Instagram Business Account id — that is `IG_USER_ID`.
-5. **Put them in `.env`** (copy `.env.example` to `.env` first):
-   ```
-   IG_USER_ID=<the instagram business account id>
-   IG_ACCESS_TOKEN=<the long-lived token>
-   IG_DRY_RUN=false
-   ```
-   Long-lived tokens expire after ~60 days — refresh and update `.env`.
-   If a token ever leaks, revoke it in the Meta App Dashboard.
-6. **Test safe first:** leave `IG_DRY_RUN=true`, run
-   `node dist/index.js --list-tools` and call `list_posts` from your AI.
-   Only set `IG_DRY_RUN=false` when you are ready for a real post —
-   and only after approving the exact video + caption.
+**One-click Connect Instagram (app team / invited testers now,
+public after Meta App Review):** double-click the program and click
+**Connect Instagram** in the dashboard (or run `--connect`) — approve
+your Page and Instagram account on Facebook; no Meta App of your own,
+no token to copy. If Facebook says the app is not available to you,
+you are not invited yet — use the alternative below.
 
-No real token exists in this repo. The code never invents one.
+**Alternative — guided setup with your OWN Meta App (~10-15 min):**
+run the program with `--setup` and follow it step by step:
+
+```
+<program file> --setup        # developers: node dist/index.js --setup
+```
+
+The wizard walks you through, in plain language: (1) making your
+Instagram account Business/Creator and linking a Facebook Page,
+(2) creating your own free Meta App (Business type; name must not
+contain Instagram/Insta/Gram/Facebook/FB/Meta), (3) adding the
+Instagram and Facebook Login products and pasting one fixed local
+redirect URI (`http://localhost:18787/oauth/callback`, copy button in
+the dashboard) into Facebook Login settings, Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 5 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then (3) entering your App ID
++ App Secret and clicking **Connect with my app** — Facebook asks for
+the 5 permissions itself (`instagram_basic`,
+`instagram_content_publish`, `instagram_manage_insights`,
+`pages_read_engagement`, `pages_show_list`), you approve your Page
+and Instagram account, and the approval returns to the bridge on this
+PC. No Graph API Explorer, no permission ticking, no token to copy.
+The token lasts ~60 days; the secret is used once and never saved.
+(Manual token paste remains under "Advanced".) The
+wizard finds your Instagram account itself, verifies it with a
+read-only call, and only then saves it — token into your OS secure
+store where possible. Nothing is saved if a check fails; re-running
+`--setup` refreshes the token safely. For your own account Meta
+needs no App Review and no business documents.
+
+
+**Honest limit:** setup uses the Facebook Login route, so a Facebook
+Page linked to your Instagram account is required. A no-Page
+Instagram Login route may come later.
+
+Never paste your token in chat or share it. If it ever leaks, revoke
+it in your Meta App dashboard and run `--setup` again.
 
 ## Website (installer) — LIVE on GitHub Pages
 The installer website is live (free, GitHub Pages, no domain needed):
@@ -293,8 +367,7 @@ Windows / macOS / Linux) with the honest warnings: Windows unsigned,
 macOS not notarised, none run on a real PC yet (see INSTALL.md).
 
 ## Backend — DEPLOYED (Render + Neon, live)
-`backend/` — the hosted Postgres path adds one dependency, `pg`. 40 tests
-passing (plus 6 Postgres tests that run only with `DATABASE_URL` set).
+`backend/` — the hosted Postgres path adds one dependency, `pg`.
 See **backend/README.md** for the full contract.
 - **Live:** https://ig-bridge-backend.onrender.com — `/health` returns
   `{"status":"ok","version":"1.0.0","storage":"local","db":"postgres"}`.
@@ -386,7 +459,7 @@ INSTALL.md                one-click installer plan (Windows / Mac / Linux)
 SECURITY.md               launch security checklist (code signing = blocker)
 INSTALLER-STEPS.md        steps for the installer website
 scripts/package.sh        builds dist-package/ installer payload
-release-v1.0.0/           v1.0.0 release files (staged; GitHub Release to be created) + MANIFEST.md
+release-v1.0.0/           v1.0.0 release files (published on GitHub Releases) + MANIFEST.md
 .private/                 NEVER committed: code-signing private key + GPG keyring (local only)
 src/config.ts             .env / config.json loading, dry-run flag, SEA-aware bridgeDir()
 src/validate.ts           size / duration / caption / schedule checks

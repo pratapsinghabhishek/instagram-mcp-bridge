@@ -36,6 +36,7 @@ import {
   OAUTH_COMPLETION_TTL_MS,
   UPLOAD_TICKET_TTL_MS,
   UPLOAD_TICKET_MAX_UPLOADS,
+  REFRESH_TOKEN_TTL_MS,
 } from "./db.js";
 
 export {
@@ -43,6 +44,7 @@ export {
   OAUTH_COMPLETION_TTL_MS,
   UPLOAD_TICKET_TTL_MS,
   UPLOAD_TICKET_MAX_UPLOADS,
+  REFRESH_TOKEN_TTL_MS,
 };
 
 const { Pool, types } = pg;
@@ -50,9 +52,8 @@ const { Pool, types } = pg;
 // BIGINT (OID 20) -> JS number. See header: unix-ms values are safe.
 types.setTypeParser(20, (v) => parseInt(v, 10));
 
-const MIGRATION = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", "001_init.postgres.sql"),
-  "utf8",
+const MIGRATIONS = ["001_init.postgres.sql", "002_refresh_tokens.postgres.sql"].map((f) =>
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", f), "utf8"),
 );
 
 /**
@@ -75,7 +76,7 @@ export async function openPgDb(connectionString) {
     // going — the next query opens a fresh client.
     console.error(`[pg] idle client error: ${err.message}`);
   });
-  await pool.query(MIGRATION);
+  for (const m of MIGRATIONS) await pool.query(m);
   return pool;
 }
 
@@ -188,6 +189,48 @@ export async function consumeUploadTicketUse(db, ticket) {
 }
 
 // ---------------------------------------------------------------------------
+// Refresh credentials (rotating, single-use — see media.js)
+// ---------------------------------------------------------------------------
+
+export async function createRefreshToken(db, { token, igUserIdHash }) {
+  const now = Date.now();
+  await db.query(
+    `INSERT INTO refresh_tokens (token_hash, ig_user_id_hash, created_at, expires_at)
+     VALUES ($1, $2, $3, $4)`,
+    [hashToken(token), igUserIdHash, now, now + REFRESH_TOKEN_TTL_MS],
+  );
+  return { token, expiresAt: now + REFRESH_TOKEN_TTL_MS };
+}
+
+export async function getRefreshToken(db, token) {
+  const { rows } = await db.query(
+    `SELECT token_hash, ig_user_id_hash, created_at, expires_at, revoked_at
+     FROM refresh_tokens WHERE token_hash = $1`,
+    [hashToken(token)],
+  );
+  return rows[0] ?? null;
+}
+
+export async function rotateRefreshToken(db, token) {
+  const { rows } = await db.query(
+    `UPDATE refresh_tokens SET revoked_at = $1
+     WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > $1
+     RETURNING ig_user_id_hash`,
+    [Date.now(), hashToken(token)],
+  );
+  return rows[0] ?? null;
+}
+
+export async function revokeRefreshTokensForUser(db, igUserIdHash) {
+  const { rowCount } = await db.query(
+    `UPDATE refresh_tokens SET revoked_at = $1
+     WHERE ig_user_id_hash = $2 AND revoked_at IS NULL`,
+    [Date.now(), igUserIdHash],
+  );
+  return rowCount;
+}
+
+// ---------------------------------------------------------------------------
 // Temp media index
 // ---------------------------------------------------------------------------
 
@@ -263,5 +306,6 @@ export async function purgeExpired(db, now = Date.now()) {
     [now - OAUTH_COMPLETION_TTL_MS],
   );
   const tickets = await db.query(`DELETE FROM upload_tickets WHERE expires_at <= $1`, [now]);
-  return { states: states.rowCount, completed: completed.rowCount, tickets: tickets.rowCount };
+  const refresh = await db.query(`DELETE FROM refresh_tokens WHERE expires_at <= $1`, [now]);
+  return { states: states.rowCount, completed: completed.rowCount, tickets: tickets.rowCount, refresh: refresh.rowCount };
 }

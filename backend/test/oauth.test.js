@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAuthUrl, redirectUri, exchangeCodeForShortToken, exchangeForLongLivedToken, resolveInstagramAccount, runOAuthExchange, renderCallbackPage } from "../src/oauth.js";
+import { buildAuthUrl, redirectUri, exchangeCodeForShortToken, exchangeForLongLivedToken, resolveInstagramAccount, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage } from "../src/oauth.js";
 
 const DEPS = {
   fetchFn: null, // set per test
@@ -126,4 +126,73 @@ test("runOAuthExchange: no expiry from Meta -> expiresAt is null", async () => {
   const out = await runOAuthExchange({ ...DEPS, fetchFn }, "CODE");
   assert.equal(out.expiresIn, null);
   assert.equal(out.expiresAt, null);
+});
+
+test("buildAuthUrl with configId: config_id + override, NO scope", () => {
+  const url = new URL(buildAuthUrl({ oauthBase: "https://www.facebook.com", appId: "APP123", apiVersion: "v21.0", redirectUri: DEPS.redirectUri, state: "s.d", configId: "CFG42" }));
+  assert.equal(url.searchParams.get("config_id"), "CFG42");
+  assert.equal(url.searchParams.get("override_default_response_type"), "true");
+  assert.equal(url.searchParams.get("scope"), null);
+  assert.equal(url.searchParams.get("response_type"), "code");
+});
+
+test("resolveInstagramAccount falls back to debug_token granular target Page", async () => {
+  const logs = [];
+  const fetchFn = fakeFetch([
+    ["/me/accounts", { data: [] }],
+    ["/me/permissions", { data: [
+      { permission: "instagram_basic", status: "granted" },
+      { permission: "pages_show_list", status: "granted" },
+    ] }],
+    ["/debug_token", { data: { granular_scopes: [
+      { scope: "pages_show_list", target_ids: ["555"] },
+      { scope: "instagram_basic", target_ids: ["555", "999888777"] },
+    ] } }],
+    ["/v21.0/555", { id: "555", name: "Stud Plays", instagram_business_account: { id: "999888777", username: "stud.playz" } }],
+  ]);
+  const ig = await resolveInstagramAccount({ ...DEPS, fetchFn, longToken: "LONG_SECRET_TOKEN", logger: (l, m, meta) => logs.push(`${l} ${m} ${JSON.stringify(meta)}`) });
+  assert.equal(ig.igUserId, "999888777");
+  assert.equal(ig.pageId, "555");
+  const logText = logs.join("\n");
+  assert.ok(logText.includes("instagram_basic"), "diagnostics log granted permission names");
+  assert.ok(logText.includes('"accountsCount":0'));
+  assert.ok(logText.includes('"targetIdCount":2'));
+  assert.ok(!logText.includes("LONG_SECRET_TOKEN"), "token never logged");
+  assert.ok(!logText.includes("SECRET123"), "secret never logged");
+});
+
+test("resolveInstagramAccount falls back to granular Instagram account id", async () => {
+  const fetchFn = async (url) => {
+    const json = (obj, status = 200) => ({ ok: status < 400, status, json: async () => obj });
+    if (url.includes("/me/accounts")) return json({ data: [] });
+    if (url.includes("/me/permissions")) return json({ data: [] });
+    if (url.includes("/debug_token")) return json({ data: { granular_scopes: [{ scope: "instagram_basic", target_ids: ["777"] }] } });
+    if (url.includes("account_type")) return json({ id: "777", username: "direct.ig", account_type: "CREATOR" });
+    if (url.includes("/v21.0/777")) return json({ error: { message: "not a page", code: 100 } }, 400);
+    return json({ error: { message: "?" } }, 404);
+  };
+  const ig = await resolveInstagramAccount({ ...DEPS, fetchFn, longToken: "LONG" });
+  assert.equal(ig.igUserId, "777");
+  assert.equal(ig.igUsername, "direct.ig");
+  assert.equal(ig.pageId, null);
+});
+
+test("callback error page: friendly HTML, error delivery POST, escaped message", () => {
+  const html = renderCallbackErrorPage({
+    message: "No account found <script>alert(1)</script>. Select your Page and try again.",
+    returnTo: "http://127.0.0.1:8791/oauth-result",
+    deliveryToken: "deliv",
+    errorCode: "meta_exchange_failed",
+  });
+  assert.ok(html.includes("Instagram connection did not finish"));
+  assert.ok(html.includes("Close this tab"));
+  assert.ok(html.includes("Connect Instagram"));
+  assert.ok(!html.includes("<script>alert(1)</script>"), "message is escaped");
+  assert.ok(html.includes("meta_exchange_failed"));
+  assert.ok(html.includes("http://127.0.0.1:8791/oauth-result"));
+  assert.ok(!html.includes('{"error"'), "no raw JSON error body");
+  // Without a verified returnTo there is no delivery attempt.
+  const plain = renderCallbackErrorPage({ message: "Expired." });
+  assert.ok(plain.includes("Expired."));
+  assert.ok(plain.includes("var payload = null"));
 });

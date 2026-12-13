@@ -10,7 +10,8 @@
  * gated — it is NOT an open file host):
  *   1. Uploads need a short-lived upload ticket, issued only after a
  *      successful OAuth (POST /media/ticket with the one-time delivery
- *      token). No ticket = no upload. Tickets live 24h, max 5 uploads.
+ *      token). No ticket = no upload. Tickets live 24h, max 5 uploads; a rotating single-use refresh
+ *      credential (30-day sliding expiry) renews them without reconnect.
  *   2. Files are capped at 100 MB (Instagram's own limit) and checked by
  *      magic bytes — only mp4 / mov / jpg / png / webp are accepted.
  *   3. Every upload auto-expires after MEDIA_TTL_HOURS (default 24h) and
@@ -32,6 +33,10 @@ import { randomToken, hashToken, hashEquals } from "./security.js";
 import {
   createUploadTicket as dbCreateTicket,
   consumeUploadTicketUse,
+  createRefreshToken,
+  getRefreshToken,
+  rotateRefreshToken,
+  revokeRefreshTokensForUser,
   countRecentTickets,
   getUploadTicket,
   insertMedia,
@@ -81,7 +86,47 @@ export async function issueUploadTicket(db, { findCompletedStateByDeliveryToken 
   if (!completed) return null;
   if ((await countRecentTickets(db, completed.ig_user_id_hash)) >= MAX_TICKETS_PER_USER_PER_DAY) return null;
   const ticket = randomToken(32);
-  return dbCreateTicket(db, { ticket, igUserIdHash: completed.ig_user_id_hash });
+  const issued = await dbCreateTicket(db, { ticket, igUserIdHash: completed.ig_user_id_hash });
+  // Also mint the rotating refresh credential so the bridge can renew
+  // tickets without a daily Instagram reconnect (see refreshUploadTicket).
+  const refresh = await createRefreshToken(db, { token: randomToken(32), igUserIdHash: completed.ig_user_id_hash });
+  return { ...issued, refreshToken: refresh.token, refreshExpiresAt: refresh.expiresAt };
+}
+
+/**
+ * Trade a refresh credential for a fresh upload ticket + a NEW
+ * refresh credential (rotation). Design (2026-12-13):
+ *   - The credential is single-use: presenting it revokes it and
+ *     issues its replacement, with a 30-day sliding expiry. It can
+ *     ONLY mint upload tickets (still capped at
+ *     MAX_TICKETS_PER_USER_PER_DAY per user per 24h, each ticket
+ *     24h/5 uploads) — it is not an unrestricted upload credential
+ *     and never touches Instagram.
+ *   - Reuse detection: presenting an already-rotated credential
+ *     means it leaked or was replayed — every active credential for
+ *     that user is revoked and the user reconnects Instagram once.
+ *     (Tradeoff: if a rotation response is lost in transit, the next
+ *     attempt looks like reuse and forces that one reconnect.)
+ *   - The daily ticket cap is checked BEFORE rotation, so hitting
+ *     the cap never burns the credential.
+ * Returns { ticket, expiresAt, maxUploads, refreshToken,
+ * refreshExpiresAt } or null.
+ */
+export async function refreshUploadTicket(db, refreshToken) {
+  if (!refreshToken || typeof refreshToken !== "string") return null;
+  const row = await getRefreshToken(db, refreshToken);
+  if (!row) return null;
+  if (row.revoked_at) {
+    await revokeRefreshTokensForUser(db, row.ig_user_id_hash);
+    return null;
+  }
+  if (row.expires_at <= Date.now()) return null;
+  if ((await countRecentTickets(db, row.ig_user_id_hash)) >= MAX_TICKETS_PER_USER_PER_DAY) return null;
+  const rotated = await rotateRefreshToken(db, refreshToken);
+  if (!rotated) return null; // lost a concurrent rotation race
+  const issued = await dbCreateTicket(db, { ticket: randomToken(32), igUserIdHash: row.ig_user_id_hash });
+  const refresh = await createRefreshToken(db, { token: randomToken(32), igUserIdHash: row.ig_user_id_hash });
+  return { ...issued, refreshToken: refresh.token, refreshExpiresAt: refresh.expiresAt };
 }
 
 /**

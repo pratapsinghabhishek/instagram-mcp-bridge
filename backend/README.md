@@ -13,8 +13,11 @@ on its own:
 Plus one honest extra: **anonymous installer-download counts** (totals
 per day / OS / version — no per-user rows, no IPs).
 
-**Local code only — NOT deployed.** No domain, no money spent, no real
-Meta App, no real token. See "What still needs a decision" at the bottom.
+**Deployed 2026-12-03** on Render (free) + Neon Postgres — see
+"Hosting" below and the top-level README. Meta App "Posting MCP
+Bridge" exists with the redirect URI registered. Still true: Meta
+App Review is pending, so other creators cannot one-click connect
+yet, and the bridge does not use the temp-upload service yet.
 
 ## Stack — deliberately boring
 
@@ -238,6 +241,21 @@ Create the app once at https://developers.facebook.com
    `instagram_basic`, `instagram_content_publish`,
    `instagram_manage_insights`, `pages_read_engagement`,
    `pages_show_list`.
+5b. **Facebook Login for Business configuration (required for
+   one-click):** Add product → **Facebook Login for Business** →
+   Configurations → Create configuration: General variation, **user
+   access token**, assets **Pages + Instagram accounts** (not ad
+   accounts), exactly the 5 permissions above (remove template extras
+   like `ads_management`, `instagram_manage_messages`). Copy the
+   **Configuration ID** (non-secret) → backend env `META_CONFIG_ID`,
+   and confirm the redirect URI from step 4 is registered under
+   Facebook Login for Business → Settings. With `META_CONFIG_ID` set,
+   the dialog opens with `config_id` + asset selection and no `scope`.
+   Without it, the backend falls back to the classic scope dialog and
+   logs a warning — that flow has no asset-selection step and can miss
+   Pages administered through a business portfolio (live failure
+   2026-12-13; discovery then falls back to `debug_token`
+   granular-scope target ids, which may still not save it).
 6. **Development mode is enough for your own account.** Posting for
    other users needs Meta App Review (business verification, privacy
    policy, screencast) — a separate, later process. Do not start it
@@ -247,7 +265,7 @@ Create the app once at https://developers.facebook.com
    and the callback fails with a clear message telling the user what
    to fix.
 
-## Hosting — ready, NOT deployed
+## Hosting — deployed (Render + Neon, 2026-12-03)
 
 `Dockerfile` included (Node 24 Alpine, non-root user, `/health`
 healthcheck, `npm ci` installs the single `pg` dependency). Deploy notes
@@ -271,15 +289,14 @@ for free tiers (hosting address, **no domain needed**):
 - **Railway:** New Project → deploy from repo → add Postgres plugin
   (free trial) → set env vars.
 
-In all cases: **do not deploy until** the Meta App exists and
-`BACKEND_PUBLIC_URL` is the real `https` address (the redirect URI
-registered in the Meta App must match it exactly).
+Note: the redirect URI registered in the Meta App must match
+`BACKEND_PUBLIC_URL` exactly, or OAuth fails.
 
 ## Env vars
 
 See `.env.example` for the full list with comments. The ones that
 matter: `PORT`, `HOST`, `BACKEND_PUBLIC_URL`, `TRUST_PROXY`,
-`META_APP_ID`, `META_APP_SECRET`, `META_API_VERSION` (default `v21.0`),
+`META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID` (Facebook Login for Business configuration id — see Meta App settings step 5b), `META_API_VERSION` (default `v21.0`),
 `DB_PATH` (local SQLite only), `DATABASE_URL` (hosted Postgres — when
 set, the pg adapter is used instead of SQLite), `MEDIA_STORAGE`,
 `MEDIA_DIR`, `MEDIA_TTL_HOURS`, `MEDIA_PUBLIC_BASE_URL`, `S3_*` (only

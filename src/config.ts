@@ -23,6 +23,8 @@ export function isSingleExecutable(): boolean {
 }
 
 export function bridgeDir(): string {
+  // Explicit override (tests, or a user who keeps config elsewhere).
+  if (process.env.BRIDGE_HOME) return process.env.BRIDGE_HOME;
   if (isSingleExecutable()) return dirname(process.execPath);
   const here = dirname(fileURLToPath(import.meta.url));
   return join(here, "..");
@@ -34,6 +36,12 @@ export interface BridgeConfig {
   igApiVersion: string;
   dryRun: boolean;
   publicBaseUrl: string;
+  /** Short-lived ticket for temp-uploading local files to the backend (MEDIA_UPLOAD_TICKET in .env, set at connect time; 24h / 5 uploads). */
+  mediaUploadTicket: string;
+  /** Rotating refresh credential (MEDIA_REFRESH_TOKEN in .env, issued at connect; single-use, 30-day sliding expiry) that trades for a fresh upload ticket so the user need not reconnect daily. */
+  mediaRefreshToken: string;
+  /** Backend that issues temp public URLs for local files. */
+  backendUrl: string;
   httpPort: number;
   secretToken: string;
   wakePort: number;
@@ -81,6 +89,9 @@ export const config: BridgeConfig = {
   igApiVersion: get("IG_API_VERSION") || "v21.0",
   dryRun: (get("IG_DRY_RUN") || "true").toLowerCase() !== "false",
   publicBaseUrl: (get("IG_PUBLIC_BASE_URL") || "").replace(/\/$/, ""),
+  mediaUploadTicket: get("MEDIA_UPLOAD_TICKET"),
+  mediaRefreshToken: get("MEDIA_REFRESH_TOKEN"),
+  backendUrl: (get("BRIDGE_BACKEND_URL") || "https://ig-bridge-backend.onrender.com").replace(/\/$/, ""),
   httpPort: Number(get("MCP_HTTP_PORT") || 8788),
   secretToken: get("MCP_SECRET_TOKEN"),
   wakePort: Number(get("WAKE_PORT") || 8787),

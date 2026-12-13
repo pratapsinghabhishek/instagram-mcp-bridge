@@ -25,8 +25,13 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { config, credentialsStatus } from "./config.js";
-import { canCallLiveAny } from "./accounts.js";
+import { canCallLiveAny, migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
 import { registerTools, TOOL_NAMES } from "./tools.js";
+import { startWakeHelper } from "./wake.js";
+import { startConnect } from "./connect.js";
+import { buildStatusText } from "./status.js";
+import { runSetupWizard } from "./setup.js";
+import { startGui } from "./gui.js";
 
 const args = process.argv.slice(2);
 const isHttp = args.includes("--http");
@@ -34,7 +39,8 @@ const dryRunFlag = args.includes("--dry-run");
 if (dryRunFlag) process.env.IG_DRY_RUN = "true";
 const portArg = args.indexOf("--port");
 const portVal = portArg >= 0 ? Number(args[portArg + 1]) : config.httpPort;
-if (!Number.isInteger(portVal) || portVal < 1 || portVal > 65535) {
+const ephemeralOk = args.includes("--wake") || args.includes("--connect"); // port 0 = OS-picked (tests)
+if (!Number.isInteger(portVal) || portVal < (ephemeralOk ? 0 : 1) || portVal > 65535) {
   console.error(`[instagram-mcp-bridge] Invalid --port "${portArg >= 0 ? args[portArg + 1] : ""}" — use a port number 1-65535, or leave it out (default ${config.httpPort}).`);
   process.exit(1);
 }
@@ -65,6 +71,12 @@ Usage:
   node dist/index.js --http --port N  HTTP mode on port N
   node dist/index.js --dry-run        force dry-run (no real Instagram call)
   node dist/index.js --list-tools     print the 12 tools and exit
+  node dist/index.js --setup          guided setup with your OWN Meta App (~10-15 min, alternative)
+  node dist/index.js --connect        one-click Connect Instagram (team/testers now, public after Meta App Review)
+  node dist/index.js --wake           tiny wake listener for auto-start / remote AI
+  node dist/index.js --gui            open the dashboard in your browser (also on double-click)
+  node dist/index.js --status         terminal status + next steps (for tech users)
+  node dist/index.js --store-tokens   move plain-text tokens into the OS credential store (verified, reversible by reconnecting)
   node dist/index.js --help           this help
 
 Tools (${TOOL_NAMES.length}): ${TOOL_NAMES.join(", ")}
@@ -74,9 +86,86 @@ Docs: README.md in this folder.`);
   process.exit(0);
 }
 
+if (args.includes("--store-tokens")) {
+  // Move plain-text config.json tokens into the OS credential store
+  // (Windows DPAPI / macOS Keychain / Linux Secret Service). Plain
+  // text is removed only after a verified read-back; on any failure
+  // it is kept and reported. Prints status only — never a token.
+  setForceTokenMigration(true);
+  const results = migratePlaintextTokens();
+  if (results.length === 0) {
+    console.log("No accounts in config.json — nothing to migrate. (A legacy .env token is left as-is; reconnect Instagram once to move it into config.json + the OS store.)");
+  }
+  for (const r of results) console.log(`${r.account_id}: ${r.status} — ${r.detail}`);
+  process.exit(results.some((r) => r.status === "kept_plain_text") ? 2 : 0);
+}
+
 if (args.includes("--list-tools")) {
   console.log(JSON.stringify({ tools: TOOL_NAMES.map((n) => ({ name: n, description: TOOL_DESCRIPTIONS[n] })), status: credentialsStatus() }, null, 2));
   process.exit(0);
+}
+
+// --- Packaged modes (single-file binary needs no extra files) -----------
+// Parked modes (--connect/--wake/double-click status) own the process;
+// the MCP server below must not also start.
+let parked = false;
+function argValue(name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 && args[i + 1] ? args[i + 1] : undefined;
+}
+
+if (args.includes("--connect")) {
+  startConnect({
+    backend: argValue("--backend"),
+    port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined,
+    envPath: argValue("--env"),
+    configPath: argValue("--config"),
+    stay: args.includes("--stay"),
+    openBrowser: !args.includes("--no-open"),
+  });
+  // Listener owns the process until connect succeeds (then exits).
+  // No top-level await: the SEA bundle is CommonJS. Park forever;
+  // the listener's server keeps the event loop alive meanwhile.
+  parked = true;
+  setInterval(() => {}, 1 << 30);
+}
+
+if (args.includes("--setup")) {
+  // BYOA guided wizard: interactive, owns the process until done.
+  parked = true;
+  runSetupWizard()
+    .then((r) => process.exit(r.ok ? 0 : 1))
+    .catch((e: unknown) => {
+      console.error("[instagram-mcp-bridge] Setup failed:", e instanceof Error ? e.message : String(e));
+      process.exit(1);
+    });
+  setInterval(() => {}, 1 << 30); // park; see --connect note above
+}
+
+if (args.includes("--wake")) {
+  startWakeHelper({ port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined });
+  parked = true;
+  setInterval(() => {}, 1 << 30); // park; see --connect note above
+}
+
+// Double-click / interactive terminal: open the browser dashboard
+// instead of a terminal screen (normal users should not need a
+// terminal). --status keeps the terminal screen for tech users.
+// An MCP client launches the bridge over pipes (not a TTY), so the
+// stdio protocol is never affected.
+const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+if (args.includes("--status")) {
+  console.log(buildStatusText());
+  process.exit(0);
+}
+if (args.includes("--gui") || (interactive && !isHttp && args.every((a) => a === "--dry-run"))) {
+  parked = true;
+  startGui({ openBrowser: !args.includes("--no-open"), exitOnIdle: true })
+    .catch((e: unknown) => {
+      console.error("[instagram-mcp-bridge] Dashboard failed to start:", e instanceof Error ? e.message : String(e));
+      process.exit(1);
+    });
+  setInterval(() => {}, 1 << 30); // park; GUI server owns the process
 }
 
 // --- Auto idle-off -------------------------------------------------------
@@ -189,7 +278,9 @@ function readBody(req: IncomingMessage): Promise<unknown> {
   });
 }
 
-main().catch((e: unknown) => {
-  console.error("[instagram-mcp-bridge] Fatal:", e);
-  process.exit(1);
-});
+if (!parked) {
+  main().catch((e: unknown) => {
+    console.error("[instagram-mcp-bridge] Fatal:", e);
+    process.exit(1);
+  });
+}

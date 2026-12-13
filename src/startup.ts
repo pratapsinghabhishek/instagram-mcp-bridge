@@ -40,7 +40,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join, dirname } from "node:path";
-import { bridgeDir as configBridgeDir } from "./config.js";
+import { bridgeDir as configBridgeDir, isSingleExecutable } from "./config.js";
 
 export type StartupMode = "auto_start" | "on_demand";
 export const STARTUP_MODES: StartupMode[] = ["auto_start", "on_demand"];
@@ -100,13 +100,22 @@ export interface AutostartAction {
  */
 export function getAutostartPlan(
   mode: StartupMode,
-  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string } = {},
+  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string; execPath?: string; sea?: boolean } = {},
 ): AutostartAction {
   const platform = opts.platform ?? process.platform;
   const home = opts.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
   const dir = opts.dir ?? bridgeDir();
   const nodePath = opts.nodePath ?? process.execPath;
-  const wakeHelper = join(dir, "wake-helper.js");
+  // Download users have only the single-file binary: the wake helper
+  // is a mode of that binary (`<binary> --wake`). Source installs use
+  // wake-helper.js when present, else the built bridge's --wake mode.
+  const sea = opts.sea ?? isSingleExecutable();
+  const wakeArgv: string[] = sea
+    ? [opts.execPath ?? process.execPath, "--wake"]
+    : existsSync(join(dir, "wake-helper.js"))
+      ? [nodePath, join(dir, "wake-helper.js")]
+      : [nodePath, join(dir, "dist", "index.js"), "--wake"];
+  const wakeCommand = wakeArgv.map((a) => `"${a}"`).join(" ");
 
   if (mode === "on_demand") {
     if (platform === "win32") {
@@ -159,7 +168,7 @@ export function getAutostartPlan(
             "/t",
             "REG_SZ",
             "/d",
-            `"${nodePath}" "${wakeHelper}"`,
+            wakeCommand,
             "/f",
           ],
           description: "reg add HKCU Run value InstagramMCPBridge (user hive, no admin)",
@@ -168,7 +177,7 @@ export function getAutostartPlan(
     };
   }
   if (platform === "darwin") {
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.instagram-mcp-bridge</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>${nodePath}</string>\n\t\t<string>${wakeHelper}</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n`;
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.instagram-mcp-bridge</string>\n\t<key>ProgramArguments</key>\n\t<array>\n${wakeArgv.map((a) => `\t\t<string>${a.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`).join("\n")}\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n`;
     return {
       description: "Create a macOS LaunchAgent plist so the wake helper starts at login.",
       createFiles: [{ path: join(home, "Library", "LaunchAgents", "com.instagram-mcp-bridge.plist"), content: plist }],
@@ -176,7 +185,7 @@ export function getAutostartPlan(
       runCommands: [],
     };
   }
-  const desktop = `[Desktop Entry]\nType=Application\nName=Instagram MCP Bridge (wake helper)\nComment=Starts the tiny wake listener so your AI can wake the Instagram bridge when you need to post. Uses about 5-10 MB RAM.\nExec=${quote(nodePath)} ${quote(wakeHelper)}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
+  const desktop = `[Desktop Entry]\nType=Application\nName=Instagram MCP Bridge (wake helper)\nComment=Starts the tiny wake listener so your AI can wake the Instagram bridge when you need to post. Uses about 5-10 MB RAM.\nExec=${wakeArgv.map(quote).join(" ")}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
   return {
     description: "Create a Linux autostart .desktop file so the wake helper starts at login.",
     createFiles: [{ path: join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"), content: desktop }],
@@ -218,7 +227,7 @@ export interface ApplyResult {
  */
 export async function applyStartupMode(
   mode: StartupMode,
-  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string } = {},
+  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string; execPath?: string; sea?: boolean } = {},
 ): Promise<ApplyResult> {
   const platform = opts.platform ?? process.platform;
   const plan = getAutostartPlan(mode, opts);

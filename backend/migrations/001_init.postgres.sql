@@ -64,3 +64,4 @@ CREATE TABLE IF NOT EXISTS download_counts (
   count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, os, version)
 );
+

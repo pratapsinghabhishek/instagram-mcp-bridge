@@ -24,15 +24,16 @@
  *      the IG username; reconnecting an existing account updates its
  *      token/expiry in place — never a duplicate. A legacy single .env
  *      account is migrated into the list first (as id "default") so
- *      nothing is lost, and .env is never deleted or overwritten. If
- *      this is the FIRST account ever, the .env pair is ALSO written
- *      exactly as before (backward compat) and the new account becomes
- *      the default. Then it asks the backend for an upload ticket
+ *      nothing is lost, and .env is never deleted. If this is the
+ *      FIRST account ever, IG_USER_ID + IG_DRY_RUN=false are written
+ *      to .env (never the token — config.json/OS store only) and the
+ *      new account becomes the default. Then it asks the backend for an upload ticket
  *      (POST /media/ticket { delivery_token }) and stores that as
  *      MEDIA_UPLOAD_TICKET too — so the bridge can use temp uploads
  *      without ever sending the IG token to the backend again.
  *   4. Prints success and exits. The token lives on this PC only, in
- *      config.json (and .env for the first account).
+ *      config.json, until the bridge migrates it into the OS
+ *      credential store (DPAPI/Keychain/Secret Service).
  *
  * Usage:
  *   node src/local-callback-listener.js --backend https://ig-bridge.onrender.com
@@ -247,6 +248,16 @@ const server = createServer(async (req, res) => {
           res.writeHead(403, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "bad_delivery_token" }));
         }
+        // Verified error delivery from the backend callback page.
+        if (typeof data.error === "string" && data.error) {
+          const message = String(data.message ?? "").replace(/[<>\u0000-\u001f]/g, " ").trim().slice(0, 500) ||
+            "Facebook could not finish the connection. Please try again.";
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: data.error }));
+          console.error(`Instagram connection failed: ${message}`);
+          server.close(() => process.exit(1));
+          return;
+        }
         if (!data.igUserId || !data.accessToken) {
           res.writeHead(400, { "Content-Type": "application/json" });
           return res.end(JSON.stringify({ error: "missing_token" }));
@@ -260,9 +271,16 @@ const server = createServer(async (req, res) => {
           expiresAt: data.expiresAt ?? (data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : null),
         });
         if (added.isFirstAccount) {
-          // First account ever: also write the .env pair exactly as
-          // before, so the old single-account setup keeps working.
-          upsertEnv(ENV_PATH, { IG_USER_ID: String(data.igUserId), IG_ACCESS_TOKEN: String(data.accessToken) });
+          // First account ever: write IG_USER_ID to .env (NOT the token —
+          // the token lives only in config.json and is migrated into the
+          // OS credential store by the bridge; a second plain-text copy
+          // in .env would defeat that). Connecting Instagram is the
+          // user's explicit "I want to post" step, so live mode is set
+          // here too — otherwise the first post would silently simulate
+          // in dry-run. Per-post approval still applies. Reversible:
+          // set IG_DRY_RUN=true in .env to go back to simulation.
+          upsertEnv(ENV_PATH, { IG_USER_ID: String(data.igUserId), IG_DRY_RUN: "false" });
+          console.log("Live mode on (IG_DRY_RUN=false in .env) — posts still need your approval each time. Set IG_DRY_RUN=true to simulate instead.");
         }
         console.log(
           `Saved Instagram account "${added.id}" (@${added.username}) to ${CONFIG_PATH}` +
@@ -278,8 +296,12 @@ const server = createServer(async (req, res) => {
           });
           if (r.ok) {
             const t = await r.json();
-            upsertEnv(ENV_PATH, { MEDIA_UPLOAD_TICKET: t.upload_ticket });
-            console.log("Saved MEDIA_UPLOAD_TICKET (24h, 5 uploads) to .env.");
+            // BRIDGE_BACKEND_URL tells the bridge where to temp-upload
+            // local files (it defaults to the hosted backend otherwise).
+            const vals = { MEDIA_UPLOAD_TICKET: t.upload_ticket, BRIDGE_BACKEND_URL: BACKEND };
+            if (t.refresh_token) vals.MEDIA_REFRESH_TOKEN = t.refresh_token;
+            upsertEnv(ENV_PATH, vals);
+            console.log("Saved MEDIA_UPLOAD_TICKET (24h, 5 uploads)" + (t.refresh_token ? " + MEDIA_REFRESH_TOKEN (auto-renews)" : "") + " to .env.");
           } else {
             console.log("Could not get an upload ticket (non-fatal) — temp uploads will need a reconnect.");
           }

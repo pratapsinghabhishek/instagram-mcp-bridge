@@ -66,7 +66,10 @@ function isRunning() {
 
 function startBridge() {
   if (isRunning()) return { ok: true, already_running: true };
-  child = spawn(process.execPath, [join(dir, "dist", "index.js"), "--http"], {
+  // Source install: dist/index.js. Packaged binary users use the
+  // binary's own --wake mode instead of this file (see src/wake.ts).
+  const distEntry = join(dir, "dist", "index.js");
+  child = spawn(process.execPath, existsSync(distEntry) ? [distEntry, "--http"] : ["--http"], {
     cwd: dir,
     stdio: "inherit",
     env: { ...process.env, IDLE_TIMEOUT_MINUTES: String(IDLE_MIN) },

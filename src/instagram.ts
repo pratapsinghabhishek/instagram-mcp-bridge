@@ -24,6 +24,7 @@
  * A temporary-upload helper is a planned later step, not v1.
  */
 import { basename } from "node:path";
+import { createReadStream, statSync } from "node:fs";
 import { config, credentialsStatus } from "./config.js";
 import { isUrl } from "./validate.js";
 import { canCallLiveFor, publicAccount, type Account } from "./accounts.js";
@@ -89,6 +90,91 @@ export async function createContainer(account: Account, params: Record<string, s
   const j = (await graph(account, `/${account.ig_user_id}/media`, "POST", params)) as { id?: string };
   if (!j.id) throw new Error("Instagram did not return a container id.");
   return j.id;
+}
+
+/**
+ * Resumable upload (2026-12-13, BYOA decoupling): Meta's official
+ * direct-upload flow for video. POST /{ig}/media with
+ * upload_type=resumable returns { id, uri } where uri is on
+ * rupload.facebook.com; the bridge then POSTs the file bytes there
+ * with the user's own token. No public URL, no bridge backend, no
+ * upload ticket — so BYOA users (own Meta App, no --connect ticket)
+ * can post local video files single-go, and the file never touches
+ * Abhishek's backend. Documented for Facebook Login (for Business)
+ * apps, which is exactly the BYOA setup route. Images have no
+ * resumable path — they still need a public URL / temp-upload ticket.
+ */
+export class ResumableUploadError extends Error {
+  /** "create" | "upload" — both happen BEFORE publish, so a caller may safely fall back. */
+  stage: "create" | "upload";
+  constructor(stage: "create" | "upload", message: string) {
+    super(message);
+    this.stage = stage;
+  }
+}
+
+export async function createResumableContainer(
+  account: Account,
+  params: Record<string, string | number | boolean | undefined>,
+): Promise<{ containerId: string; uploadUri: string }> {
+  if (!canCallLiveFor(account)) throw new Error("Live call blocked: " + credentialsStatus());
+  let j: { id?: string; uri?: string };
+  try {
+    j = (await graph(account, `/${account.ig_user_id}/media`, "POST", {
+      ...params,
+      upload_type: "resumable",
+    })) as { id?: string; uri?: string };
+  } catch (e) {
+    throw new ResumableUploadError("create", e instanceof Error ? e.message : String(e));
+  }
+  if (!j.id || !j.uri) {
+    throw new ResumableUploadError("create", "Instagram did not return a resumable upload session (id + uri).");
+  }
+  // Only ever send the token + file to Meta's upload host — never to a
+  // URI some other response tried to substitute.
+  let uri: URL;
+  try {
+    uri = new URL(j.uri);
+  } catch {
+    throw new ResumableUploadError("create", "Instagram returned an invalid resumable upload URI.");
+  }
+  if (uri.protocol !== "https:" || uri.hostname !== "rupload.facebook.com") {
+    throw new ResumableUploadError("create", `Refusing resumable upload to unexpected host "${uri.hostname}" (expected rupload.facebook.com).`);
+  }
+  return { containerId: j.id, uploadUri: j.uri };
+}
+
+/** POST the local file bytes to the rupload URI. Streamed, never buffered. */
+export async function uploadResumableVideo(
+  account: Account,
+  uploadUri: string,
+  filePath: string,
+): Promise<void> {
+  const size = statSync(filePath).size;
+  let res: Response;
+  try {
+    res = await fetch(uploadUri, {
+      method: "POST",
+      headers: {
+        Authorization: `OAuth ${account.ig_access_token}`,
+        offset: "0",
+        file_size: String(size),
+        "Content-Type": "application/octet-stream",
+      },
+      body: createReadStream(filePath) as unknown as BodyInit,
+      duplex: "half",
+    } as RequestInit);
+  } catch (e) {
+    throw new ResumableUploadError("upload", `Could not reach Meta's upload host: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || json.success === false) {
+    const err = json.error as { message?: string } | undefined;
+    throw new ResumableUploadError(
+      "upload",
+      `Meta resumable upload failed (${res.status}): ${err?.message ?? JSON.stringify(json)}`,
+    );
+  }
 }
 
 export async function publishContainer(account: Account, containerId: string): Promise<string> {

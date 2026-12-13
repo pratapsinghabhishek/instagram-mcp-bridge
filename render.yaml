@@ -54,6 +54,11 @@ services:
         sync: false
       - key: META_APP_SECRET
         sync: false
+      # Facebook Login for Business configuration id (non-secret).
+      # Required for the asset-selection dialog; without it the backend
+      # falls back to the legacy scope dialog and warns in logs.
+      - key: META_CONFIG_ID
+        sync: false
       - key: META_API_VERSION
         value: v21.0
       # --- Public URL (fill in AFTER the first deploy) ---

@@ -41,12 +41,29 @@ export function redirectUri(publicUrl, apiVersion) {
   return `${String(publicUrl).replace(/\/$/, "")}/oauth/instagram/callback`;
 }
 
-/** URL the user's browser is sent to so Meta can ask for permission. */
-export function buildAuthUrl({ oauthBase, appId, apiVersion, redirectUri: redirect, state }) {
+/**
+ * URL the user's browser is sent to so Meta can ask for permission.
+ *
+ * With a Facebook Login for Business configuration (`configId`, from the
+ * META_CONFIG_ID env var) the configuration carries the permissions and
+ * forces the business-asset (portfolio -> Page/Instagram) selection
+ * step, so NO `scope` is sent (Meta guidance for Login for Business)
+ * and `override_default_response_type=true` makes it return a code.
+ * Without a configuration we fall back to the classic scope dialog —
+ * that flow has no asset-selection step and can miss Pages that are
+ * administered through a business portfolio (the 2026-12-13 live
+ * failure); discovery hardening below covers that case as far as it can.
+ */
+export function buildAuthUrl({ oauthBase, appId, apiVersion, redirectUri: redirect, state, configId }) {
   const u = new URL(`${oauthBase.replace(/\/$/, "")}/${apiVersion}/dialog/oauth`);
   u.searchParams.set("client_id", appId);
   u.searchParams.set("redirect_uri", redirect);
-  u.searchParams.set("scope", OAUTH_SCOPES.join(","));
+  if (configId) {
+    u.searchParams.set("config_id", configId);
+    u.searchParams.set("override_default_response_type", "true");
+  } else {
+    u.searchParams.set("scope", OAUTH_SCOPES.join(","));
+  }
   u.searchParams.set("state", state);
   u.searchParams.set("response_type", "code");
   return u.toString();
@@ -105,7 +122,89 @@ export async function exchangeForLongLivedToken({ fetchFn, graphBase, apiVersion
  * (documented in backend/README.md; a multi-account picker is future work,
  * not silent guessing).
  */
-export async function resolveInstagramAccount({ fetchFn, graphBase, apiVersion, longToken }) {
+function igFromPage(page) {
+  const ig = page?.instagram_business_account;
+  if (!ig?.id) return null;
+  return { igUserId: String(ig.id), igUsername: ig.username ?? null, pageId: String(page.id), pageName: page.name ?? null };
+}
+
+/**
+ * Safe diagnostics for a failed discovery: permission NAMES and counts
+ * only — never the token, never the secret. Best-effort: any failure
+ * here must not mask the real discovery result.
+ */
+async function logDiscoveryDiagnostics({ fetchFn, graphBase, apiVersion, longToken, logger, accountsCount }) {
+  if (!logger) return;
+  let granted = [];
+  let declined = [];
+  try {
+    const json = await graphGet({ fetchFn, graphBase, apiVersion, path: "/me/permissions", params: { access_token: longToken } });
+    for (const p of Array.isArray(json.data) ? json.data : []) {
+      if (p?.status === "granted") granted.push(p.permission);
+      else if (p?.status === "declined") declined.push(p.permission);
+    }
+  } catch { /* diagnostics only */ }
+  logger("WARN", "oauth discovery: /me/accounts had no Page with an Instagram account", {
+    accountsCount,
+    grantedPermissions: granted,
+    declinedPermissions: declined,
+  });
+}
+
+/**
+ * Fallback discovery via debug_token granular_scopes: when permissions
+ * were granted scoped to specific assets (granular login), the target
+ * ids name the Pages/Instagram accounts the user actually approved,
+ * even when /me/accounts does not enumerate them (Page administered
+ * through a business portfolio — the 2026-12-13 live failure).
+ * debug_token needs an app access token (appId|appSecret); the user
+ * token itself is only sent as input_token, never logged.
+ */
+async function resolveViaGranularTargets({ fetchFn, graphBase, apiVersion, longToken, appId, appSecret, logger }) {
+  if (!appId || !appSecret) return null;
+  let targetIds = [];
+  try {
+    const json = await graphGet({
+      fetchFn, graphBase, apiVersion, path: "/debug_token",
+      params: { input_token: longToken, access_token: `${appId}|${appSecret}` },
+    });
+    const granular = json?.data?.granular_scopes;
+    const seen = new Set();
+    for (const g of Array.isArray(granular) ? granular : []) {
+      for (const id of Array.isArray(g?.target_ids) ? g.target_ids : []) {
+        const s = String(id);
+        if (!seen.has(s)) { seen.add(s); targetIds.push(s); }
+      }
+    }
+  } catch { return null; }
+  if (logger) logger("WARN", "oauth discovery: trying granular target ids", { targetIdCount: targetIds.length });
+  for (const id of targetIds) {
+    // Candidate Page: read it directly (works when /me/accounts omits it).
+    try {
+      const page = await graphGet({
+        fetchFn, graphBase, apiVersion, path: `/${id}`,
+        params: { fields: "name,instagram_business_account{id,username}", access_token: longToken },
+      });
+      const found = igFromPage(page);
+      if (found) return found;
+    } catch { /* not a readable Page — try as an Instagram account below */ }
+    // Candidate Instagram account id itself (asset selection can grant
+    // the IG account directly). account_type distinguishes it from a Page.
+    try {
+      const acct = await graphGet({
+        fetchFn, graphBase, apiVersion, path: `/${id}`,
+        params: { fields: "id,username,account_type", access_token: longToken },
+      });
+      const type = String(acct?.account_type ?? "").toUpperCase();
+      if (acct?.id && (type === "BUSINESS" || type === "CREATOR" || type === "MEDIA_CREATOR")) {
+        return { igUserId: String(acct.id), igUsername: acct.username ?? null, pageId: null, pageName: null };
+      }
+    } catch { /* not an Instagram account either — next candidate */ }
+  }
+  return null;
+}
+
+export async function resolveInstagramAccount({ fetchFn, graphBase, apiVersion, longToken, appId, appSecret, logger }) {
   const json = await graphGet({
     fetchFn,
     graphBase,
@@ -114,18 +213,22 @@ export async function resolveInstagramAccount({ fetchFn, graphBase, apiVersion, 
     params: {
       fields: "instagram_business_account{id,username},name",
       access_token: longToken,
+      limit: "100",
     },
   });
   const pages = Array.isArray(json.data) ? json.data : [];
   for (const page of pages) {
-    const ig = page?.instagram_business_account;
-    if (ig?.id) {
-      return { igUserId: String(ig.id), igUsername: ig.username ?? null, pageId: String(page.id), pageName: page.name ?? null };
-    }
+    const found = igFromPage(page);
+    if (found) return found;
   }
+  await logDiscoveryDiagnostics({ fetchFn, graphBase, apiVersion, longToken, logger, accountsCount: pages.length });
+  const viaTargets = await resolveViaGranularTargets({ fetchFn, graphBase, apiVersion, longToken, appId, appSecret, logger });
+  if (viaTargets) return viaTargets;
   throw new Error(
     "No Instagram Business/Creator account is connected to any Facebook Page on this login. " +
-      "In the Instagram app, switch the account to Business/Creator and connect it to a Facebook Page, then try again.",
+      "Check three things, then try again: (1) you approved with the Facebook account that manages your Page, " +
+      "(2) in the Facebook approval screen you selected your Page and Instagram account (tap Edit settings if they are not shown), " +
+      "and (3) the Instagram account is Business/Creator and connected to that Facebook Page.",
   );
 }
 
@@ -201,6 +304,53 @@ window.__OAUTH_RESULT__ = ${safePayload};
       document.execCommand('copy');
     });
   });
+})();
+</script>
+</body></html>`;
+}
+
+function escapeHtmlText(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+/**
+ * Friendly HTML page for a failed callback (the user lands here from
+ * Facebook — raw JSON told them nothing). Plain reason + what to do +
+ * close-the-tab guidance, professional English. When the login state
+ * was verified (returnTo + deliveryToken known-good), the page also
+ * POSTs the error to the local bridge listener from the user's own
+ * browser — same delivery channel as success — so the dashboard shows
+ * the error immediately instead of waiting out its 10-minute timeout.
+ * No token exists on this path, so nothing sensitive is embedded.
+ */
+export function renderCallbackErrorPage({ title = "Instagram connection did not finish", message, returnTo = null, deliveryToken = null, errorCode = "connect_failed" }) {
+  const canDeliver = Boolean(returnTo && deliveryToken);
+  const payload = canDeliver
+    ? JSON.stringify({ deliveryToken, error: errorCode, message }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
+    : "null";
+  const target = canDeliver
+    ? JSON.stringify(returnTo).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
+    : "null";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtmlText(title)} — Instagram MCP Bridge</title>
+<style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#111;line-height:1.5}h1{font-size:22px}.err{color:#b00020}</style>
+</head><body>
+<h1 class="err">${escapeHtmlText(title)}</h1>
+<p>${escapeHtmlText(message)}</p>
+<p>Nothing was saved. Close this tab, go back to the bridge dashboard on your PC, and click <strong>Connect Instagram</strong> to try again.</p>
+<script>
+(function () {
+  var payload = ${payload};
+  var target = ${target};
+  if (!payload || !target) return;
+  fetch(target, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).catch(function () { /* dashboard timeout remains the fallback */ });
 })();
 </script>
 </body></html>`;

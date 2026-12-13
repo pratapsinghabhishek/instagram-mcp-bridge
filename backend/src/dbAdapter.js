@@ -30,6 +30,7 @@ export const {
   OAUTH_COMPLETION_TTL_MS,
   UPLOAD_TICKET_TTL_MS,
   UPLOAD_TICKET_MAX_UPLOADS,
+  REFRESH_TOKEN_TTL_MS,
 } = sqlite;
 
 export const createOAuthState = impl.createOAuthState;
@@ -40,6 +41,10 @@ export const createUploadTicket = impl.createUploadTicket;
 export const countRecentTickets = impl.countRecentTickets;
 export const getUploadTicket = impl.getUploadTicket;
 export const consumeUploadTicketUse = impl.consumeUploadTicketUse;
+export const createRefreshToken = impl.createRefreshToken;
+export const getRefreshToken = impl.getRefreshToken;
+export const rotateRefreshToken = impl.rotateRefreshToken;
+export const revokeRefreshTokensForUser = impl.revokeRefreshTokensForUser;
 export const insertMedia = impl.insertMedia;
 export const getMedia = impl.getMedia;
 export const deleteMediaRow = impl.deleteMediaRow;

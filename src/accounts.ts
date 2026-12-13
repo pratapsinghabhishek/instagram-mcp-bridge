@@ -38,9 +38,10 @@
  * startup.ts), so a default switch made by set_default_account is
  * visible to the very next tool call in the same running bridge.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { config, bridgeDir } from "./config.js";
+import { storeToken, retrieveToken, storedTokenFromEntry, tokenStoreEnabled, tokenStoreKind } from "./token-store.js";
 
 export interface Account {
   /** Short slug, e.g. "stud-playz". Typed by the user / AI. */
@@ -88,17 +89,142 @@ function readConfigJson(): Record<string, unknown> {
   }
 }
 
-function isValidAccountEntry(e: unknown): e is Account {
+function isValidAccountEntry(e: unknown): e is Record<string, unknown> & { id: string; ig_user_id: string } {
   if (!e || typeof e !== "object") return false;
   const a = e as Record<string, unknown>;
+  const hasPlain = typeof a.ig_access_token === "string" && a.ig_access_token.trim().length > 0;
   return (
     typeof a.id === "string" &&
     a.id.trim().length > 0 &&
     typeof a.ig_user_id === "string" &&
     a.ig_user_id.trim().length > 0 &&
-    typeof a.ig_access_token === "string" &&
-    a.ig_access_token.trim().length > 0
+    (hasPlain || storedTokenFromEntry(a) !== null)
   );
+}
+
+// --- Token encryption at rest (see token-store.ts) ---------------------
+// Plain-text tokens in config.json are migrated into the OS credential
+// store once per process, only in live mode (or via --store-tokens /
+// BRIDGE_TOKEN_STORE_MIGRATE=1), and the plain text is removed ONLY
+// after a verified read-back. Any failure keeps plain text untouched.
+const migrationAttempted = new Set<string>();
+const retrievedCache = new Map<string, string>();
+const retrieveWarned = new Set<string>();
+let forceMigration = false;
+
+/** Used by the --store-tokens CLI: migrate even in dry-run mode. */
+export function setForceTokenMigration(v: boolean): void {
+  forceMigration = v;
+}
+
+function migrationAllowed(): boolean {
+  return tokenStoreEnabled() && (forceMigration || !config.dryRun || process.env.BRIDGE_TOKEN_STORE_MIGRATE === "1");
+}
+
+/** Atomic config.json rewrite (tmp + rename), 0600, every other key preserved. */
+function writeConfigJsonAtomic(cfg: Record<string, unknown>): boolean {
+  const p = configPath();
+  const tmp = `${p}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, p);
+    try { chmodSync(p, 0o600); } catch { /* Windows: mode is best-effort */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface TokenMigrationResult {
+  account_id: string;
+  status: "migrated" | "already_encrypted" | "kept_plain_text";
+  detail: string;
+}
+
+/**
+ * Migrate every plain-text config.json token into the OS store.
+ * Never loses a token: plain text is deleted only after storeToken()
+ * verified a read-back AND the atomic config rewrite succeeded.
+ */
+export function migratePlaintextTokens(): TokenMigrationResult[] {
+  const results: TokenMigrationResult[] = [];
+  const cfg = readConfigJson();
+  const raw = Array.isArray(cfg.accounts) ? cfg.accounts : [];
+  let changed = false;
+  const migratedPlainTokens = new Set<string>();
+  for (const e of raw) {
+    if (!isValidAccountEntry(e)) continue;
+    const id = e.id.trim();
+    const plain = typeof e.ig_access_token === "string" ? e.ig_access_token : "";
+    if (!plain) {
+      results.push({ account_id: id, status: "already_encrypted", detail: "Token is already in the OS credential store." });
+      continue;
+    }
+    const stored = storeToken(id, plain);
+    if (!stored) {
+      results.push({
+        account_id: id,
+        status: "kept_plain_text",
+        detail: `OS credential store (${tokenStoreKind() ?? "unsupported OS"}) unavailable or verification failed — plain-text token kept in config.json, nothing lost. Set BRIDGE_TOKEN_STORE=off to silence this.`,
+      });
+      continue;
+    }
+    if (stored.kind === "dpapi") e.ig_access_token_dpapi = stored.storedValue;
+    else e.token_ref = stored.storedValue;
+    delete e.ig_access_token;
+    migratedPlainTokens.add(plain);
+    changed = true;
+    results.push({ account_id: id, status: "migrated", detail: `Token moved to OS credential store (${stored.kind}) and verified by read-back.` });
+  }
+  const rewriteOk = !changed || writeConfigJsonAtomic(cfg);
+  if (changed && rewriteOk) {
+    // Remove a duplicate plain-text copy from .env (legacy first-account
+    // setup wrote the same token there) — only lines whose value exactly
+    // matches a token we just migrated and verified. Other .env lines
+    // (IG_USER_ID, IG_DRY_RUN, ticket…) are preserved.
+    try {
+      const envPath = join(bridgeDir(), ".env");
+      if (existsSync(envPath) && migratedPlainTokens.size > 0) {
+        const lines = readFileSync(envPath, "utf-8").split("\n");
+        const kept = lines.filter((line) => {
+          const m = line.match(/^\s*IG_ACCESS_TOKEN\s*=\s*(.*)\s*$/);
+          return !(m && migratedPlainTokens.has(m[1].replace(/^["']|["']$/g, "")));
+        });
+        if (kept.length !== lines.length) {
+          writeFileSync(envPath, kept.join("\n"), { mode: 0o600 });
+          try { chmodSync(envPath, 0o600); } catch { /* best-effort */ }
+          console.error("[instagram-mcp-bridge] Removed the duplicate plain-text token from .env (the OS credential store copy is verified).");
+        }
+      }
+    } catch {
+      console.error("[instagram-mcp-bridge] Could not clean the duplicate token from .env — config.json is encrypted, but check .env manually.");
+    }
+  }
+  if (changed && !rewriteOk) {
+    // Rewrite failed: config.json on disk still has the plain text
+    // (atomic write never touched it), so nothing is lost — report
+    // honestly instead of claiming encryption.
+    return results.map((r) =>
+      r.status === "migrated"
+        ? { ...r, status: "kept_plain_text" as const, detail: "Token stored in OS store but config.json could not be rewritten — plain-text token kept on disk, nothing lost. Check folder permissions." }
+        : r,
+    );
+  }
+  return results;
+}
+
+function maybeMigrateOnce(): void {
+  if (!migrationAllowed()) return;
+  const raw = readConfigJson().accounts;
+  if (!Array.isArray(raw)) return;
+  const pending = raw.filter(
+    (e) => isValidAccountEntry(e) && typeof e.ig_access_token === "string" && e.ig_access_token && !migrationAttempted.has(e.id),
+  );
+  if (pending.length === 0) return;
+  for (const e of pending) if (isValidAccountEntry(e)) migrationAttempted.add(e.id);
+  for (const r of migratePlaintextTokens()) {
+    console.error(`[instagram-mcp-bridge] Token storage (${r.account_id}): ${r.detail}`);
+  }
 }
 
 /**
@@ -109,17 +235,47 @@ function isValidAccountEntry(e: unknown): e is Account {
  * - Otherwise [] (nothing configured yet).
  */
 export function getAccounts(): Account[] {
+  maybeMigrateOnce();
   const raw = readConfigJson().accounts;
   if (Array.isArray(raw)) {
-    const list = raw.filter(isValidAccountEntry).map((a) => ({
-      id: a.id.trim(),
-      username: typeof a.username === "string" && a.username.trim() ? a.username.trim() : a.id.trim(),
-      ig_user_id: a.ig_user_id.trim(),
-      ig_access_token: a.ig_access_token,
-      token_expires_at:
-        typeof a.token_expires_at === "number" && Number.isFinite(a.token_expires_at) ? Math.floor(a.token_expires_at) : null,
-    }));
+    const list: Account[] = [];
+    for (const a of raw.filter(isValidAccountEntry)) {
+      let token = typeof a.ig_access_token === "string" ? a.ig_access_token : "";
+      if (!token) {
+        const stored = storedTokenFromEntry(a);
+        if (stored) {
+          token = retrievedCache.get(stored.storedValue) ?? retrieveToken(stored) ?? "";
+          if (token) retrievedCache.set(stored.storedValue, token);
+        }
+      }
+      if (!token) {
+        // Encrypted token exists but the OS store would not give it
+        // back (locked keychain, different Windows user, store entry
+        // deleted). Exclude the account rather than pretending, and
+        // say exactly how to recover. Never log the token.
+        if (!retrieveWarned.has(a.id)) {
+          retrieveWarned.add(a.id);
+          console.error(
+            `[instagram-mcp-bridge] Account "${a.id}": token is in the OS credential store but could not be read back ` +
+              `(locked keychain / different OS user / entry deleted). This account is unavailable until you reconnect ` +
+              `Instagram by running --setup again. No other account is affected.`,
+          );
+        }
+        continue;
+      }
+      list.push({
+        id: a.id.trim(),
+        username: typeof a.username === "string" && a.username.trim() ? a.username.trim() : a.id.trim(),
+        ig_user_id: a.ig_user_id.trim(),
+        ig_access_token: token,
+        token_expires_at:
+          typeof a.token_expires_at === "number" && Number.isFinite(a.token_expires_at) ? Math.floor(a.token_expires_at) : null,
+      });
+    }
     if (list.length > 0) return list;
+    // Accounts exist on disk but none could be unlocked: do NOT fall
+    // through to a stale legacy .env token for a different account.
+    if (raw.some(isValidAccountEntry)) return [];
   }
   if (config.igUserId && config.igAccessToken) {
     return [{ id: LEGACY_ACCOUNT_ID, username: LEGACY_ACCOUNT_ID, ig_user_id: config.igUserId, ig_access_token: config.igAccessToken, token_expires_at: null }];
@@ -174,8 +330,8 @@ export function resolveAccount(ref?: string): AccountResolution {
     return {
       ok: false,
       error:
-        "No Instagram account is connected to this bridge yet. Connect one with the one-click Instagram login " +
-        "(the installer website walks through it), or set IG_USER_ID and IG_ACCESS_TOKEN in .env for a single account. " +
+        "No Instagram account is connected to this bridge yet. Run the guided setup (--setup) to connect " +
+        "your own Meta App account, or set IG_USER_ID and IG_ACCESS_TOKEN in .env for a single account. " +
         "No Instagram call was made.",
     };
   }

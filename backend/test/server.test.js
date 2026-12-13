@@ -217,3 +217,99 @@ test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats
   res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent("https://evil.example.com/steal")}`);
   assert.equal(res.status, 400);
 });
+
+test("oauth config_id dialog + friendly HTML callback error with error delivery", async (t) => {
+  // Fake Meta: exchange works, discovery finds nothing anywhere.
+  const meta = createServer((req, res) => {
+    const u = new URL(req.url, "http://fake.meta");
+    const json = (code, obj) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(obj)); };
+    if (u.pathname === "/v21.0/oauth/access_token" && u.searchParams.get("grant_type") === "fb_exchange_token") {
+      return json(200, { access_token: FAKE_LONG_TOKEN, expires_in: 5184000 });
+    }
+    if (u.pathname === "/v21.0/oauth/access_token") return json(200, { access_token: "SHORT_FAKE", expires_in: 3600 });
+    if (u.pathname === "/v21.0/me/accounts") return json(200, { data: [] });
+    if (u.pathname === "/v21.0/me/permissions") return json(200, { data: [{ permission: "instagram_basic", status: "granted" }] });
+    if (u.pathname === "/v21.0/debug_token") return json(200, { data: { granular_scopes: [] } });
+    return json(404, { error: { message: "not mocked" } });
+  });
+  await new Promise((r) => meta.listen(0, "127.0.0.1", r));
+  t.after(() => meta.close());
+  const prev = { graphBase: config.graphBase, oauthBase: config.oauthBase, publicUrl: config.publicUrl, metaConfigId: config.metaConfigId };
+  config.graphBase = `http://127.0.0.1:${meta.address().port}`;
+  config.oauthBase = `http://127.0.0.1:${meta.address().port}`;
+  t.after(() => Object.assign(config, prev));
+
+  const dir = mkdtempSync(join(tmpdir(), "ig-bridge-oauth-err-"));
+  const db = openDb(join(dir, "test.db"));
+  const storage = new LocalFilesystemStorage({ dir: join(dir, "media"), publicBaseUrl: "http://127.0.0.1:0/media" });
+  await storage.init();
+  const logs = [];
+  const { handler } = createApp({ db, storage, logger: (level, msg, metaInfo) => logs.push(`${level} ${msg} ${JSON.stringify(metaInfo ?? {})}`) });
+  const app = createServer(handler);
+  await new Promise((r) => app.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  config.publicUrl = base;
+  t.after(() => { app.close(); db.close(); });
+
+  const returnTo = "http://127.0.0.1:8791/oauth-result";
+
+  // With META_CONFIG_ID: dialog uses config_id, no scope, no warning.
+  config.metaConfigId = "CFG42";
+  let res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-1`, { redirect: "manual" });
+  assert.equal(res.status, 302);
+  let loc = new URL(res.headers.get("location"));
+  assert.equal(loc.searchParams.get("config_id"), "CFG42");
+  assert.equal(loc.searchParams.get("override_default_response_type"), "true");
+  assert.equal(loc.searchParams.get("scope"), null);
+  assert.ok(!logs.join("\n").includes("META_CONFIG_ID is not set"));
+  const metaState = loc.searchParams.get("state");
+
+  // Callback discovery failure -> friendly HTML (not raw JSON) that
+  // delivers the error to the local bridge listener.
+  res = await fetch(`${base}/oauth/instagram/callback?code=AUTHCODE123&state=${encodeURIComponent(metaState)}`, {
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(res.status, 502);
+  assert.match(res.headers.get("content-type"), /text\/html/);
+  const page = await res.text();
+  assert.ok(page.includes("Instagram connection did not finish"));
+  assert.ok(page.includes("No Instagram Business/Creator account"));
+  assert.ok(page.includes("Close this tab"));
+  assert.ok(page.includes("meta_exchange_failed"));
+  assert.ok(page.includes("DELIV-ERR-1"), "error delivery carries the delivery token");
+  assert.ok(page.includes(returnTo), "error delivery targets the local listener");
+  assert.ok(!page.includes(FAKE_LONG_TOKEN), "token never rendered on the error page");
+  assert.ok(!logs.join("\n").includes(FAKE_LONG_TOKEN), "token never logged");
+  assert.ok(logs.join("\n").includes("instagram_basic"), "diagnostics logged permission names");
+
+  // Without META_CONFIG_ID: legacy scope dialog + warning log.
+  config.metaConfigId = "";
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-2`, { redirect: "manual" });
+  loc = new URL(res.headers.get("location"));
+  assert.ok(loc.searchParams.get("scope").includes("instagram_content_publish"));
+  assert.equal(loc.searchParams.get("config_id"), null);
+  assert.ok(logs.join("\n").includes("META_CONFIG_ID is not set"));
+  const metaState2 = loc.searchParams.get("state");
+
+  // API clients asking for JSON still get JSON.
+  res = await fetch(`${base}/oauth/instagram/callback?code=AUTHCODE123&state=${encodeURIComponent(metaState2)}`, {
+    headers: { Accept: "application/json" },
+  });
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.equal(body.error, "meta_exchange_failed");
+  assert.match(body.message, /No Instagram Business\/Creator account/);
+
+  // Cancelled at Meta -> friendly page + error delivery, state consumed.
+  config.metaConfigId = "CFG42";
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-3`, { redirect: "manual" });
+  const metaState3 = new URL(res.headers.get("location")).searchParams.get("state");
+  res = await fetch(`${base}/oauth/instagram/callback?error=access_denied&error_description=User+cancelled&state=${encodeURIComponent(metaState3)}`, {
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(res.status, 400);
+  const cancelPage = await res.text();
+  assert.ok(cancelPage.includes("Instagram connection cancelled"));
+  assert.ok(cancelPage.includes("oauth_cancelled"));
+  assert.ok(cancelPage.includes("DELIV-ERR-3"));
+});
