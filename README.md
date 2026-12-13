@@ -33,10 +33,10 @@ and temporary media URLs; it never stores your token (see "Backend").
 |---|---|
 | `set_startup_mode` | Switch between auto-start and on-demand any time, no reinstall — never switches silently: confirm=false only returns the Yes/No question to ask the user, confirm=true (after the user said Yes) switches and saves `startup_mode` to config.json (see "Switch startup mode any time" below) |
 | `request_uninstall` | Start the uninstall flow — returns a one-time link; nothing is deleted until you click the final Uninstall button in your browser (see "How to uninstall" below) |
-| `post_reel` | Publish a Reel — video < 90 s, < 100 MB, vertical 1080×1920, cover image required |
+| `post_reel` | Publish a Reel — video < 90 s, < 100 MB, vertical 1080×1920, cover image optional (omitted = a video frame becomes the cover) |
 | `post_feed_image` | Publish a feed photo |
 | `post_story` | Publish a Story (image or video) |
-| `schedule_post` | Schedule a reel / image for a future time |
+| `schedule_post` | Schedule a reel / image for a future time (reel cover optional, same as `post_reel`) |
 | `list_posts` | List recent posts / reels (read-only) |
 | `get_post_insights` | Lifetime insights for one post (read-only) |
 | `get_account_insights` | Account totals / trends (read-only) |

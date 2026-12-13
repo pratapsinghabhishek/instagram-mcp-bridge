@@ -4,7 +4,7 @@
  *  - Reel / video: < 100 MB, < 90 seconds, vertical 9:16, 1080x1920 preferred
  *  - Image: < 100 MB, JPEG/PNG/WebP
  *  - Caption (incl. hashtags): <= 2,200 characters
- *  - Video needs a cover image
+ *  - Cover image is optional (omitted = a video frame becomes the cover)
  *
  * Duration / resolution need ffprobe. If ffprobe is not installed the
  * check is skipped with a warning (the bridge says so in the result)
@@ -102,7 +102,7 @@ export function checkFileExists(pathOrUrl: string, label: string): ValidationRes
   return r;
 }
 
-export function checkVideo(file: string, opts: { requireCover?: boolean } = {}): ValidationResult {
+export function checkVideo(file: string): ValidationResult {
   const r = checkFileExists(file, "video");
   if (!r.ok) return r;
   const ext = extOf(file);

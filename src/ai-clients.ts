@@ -18,9 +18,10 @@
  * shows them honestly as "Coming soon".
  */
 import { execFile } from "node:child_process";
+import { renameSyncWithFallback } from "./fs-utils.js";
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync,
-  renameSync, statSync, writeFileSync,
+  statSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -251,7 +252,7 @@ function atomicWrite(path: string, content: string): void {
   let mode = 0o600;
   try { mode = statSync(path).mode & 0o777; } catch { /* new file */ }
   writeFileSync(tmp, content, { mode });
-  renameSync(tmp, path);
+  renameSyncWithFallback(tmp, path);
 }
 
 class ConfigError extends Error {}

@@ -497,8 +497,8 @@ function tryOpenBrowser(url: string): void {
 
 const UNINSTALL_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Uninstall — Instagram Posting MCP Bridge</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f0f14;color:#f2f2f5;display:grid;place-items:center;min-height:100vh;margin:0}
-.card{background:#1a1a22;border:1px solid #2c2c38;border-radius:16px;padding:32px;max-width:440px;width:92%}
+<style>*{box-sizing:border-box}html,body{max-width:100%;overflow-x:hidden}body{font-family:system-ui,sans-serif;background:#0f0f14;color:#f2f2f5;display:grid;place-items:center;min-height:100vh;margin:0;overflow-wrap:anywhere}
+.card{background:#1a1a22;border:1px solid #2c2c38;border-radius:16px;padding:32px;max-width:min(440px,92vw);width:92%;min-width:0}
 button{font-size:16px;padding:12px 20px;border-radius:10px;border:0;cursor:pointer;margin:6px 6px 0 0}
 .yes{background:#e5484d;color:#fff}.no{background:#2c2c38;color:#f2f2f5}label{display:block;margin:14px 0}
 textarea{width:100%;background:#121218;color:#f2f2f5;border:1px solid #2c2c38;border-radius:8px;padding:8px}</style></head>
@@ -521,25 +521,30 @@ const DASHBOARD_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Instagram Posting MCP Bridge</title>
 <style>
-*{box-sizing:border-box}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f0f14;color:#f2f2f5}
+*{box-sizing:border-box}html,body{max-width:100%;overflow-x:hidden}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;background:#0f0f14;color:#f2f2f5;overflow-wrap:break-word}
 header{background:linear-gradient(135deg,#833ab4,#fd1d1d 55%,#fcb045);padding:28px 20px}
 header h1{margin:0;font-size:26px}header p{margin:6px 0 0;opacity:.92}
-main{max-width:860px;margin:0 auto;padding:20px 16px 60px;display:grid;gap:18px}
-.card{background:#1a1a22;border:1px solid #2c2c38;border-radius:16px;padding:22px}
+main{width:100%;max-width:860px;margin:0 auto;padding:20px 16px 60px;display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.card{background:#1a1a22;border:1px solid #2c2c38;border-radius:16px;padding:22px;min-width:0;max-width:100%}
+p,div,span,b,label,summary{min-width:0;overflow-wrap:anywhere}
+img,video{max-width:100%;height:auto}
 .card h2{margin:0 0 6px;font-size:20px}.sub{color:#b9b9c7;margin:0 0 14px}
-button{font-size:16px;padding:12px 20px;border-radius:10px;border:0;cursor:pointer;background:#fd1d1d;color:#fff;font-weight:600}
+button{font-size:16px;padding:12px 20px;border-radius:10px;border:0;cursor:pointer;background:#fd1d1d;color:#fff;font-weight:600;flex:0 1 auto;max-width:100%}
 button.ghost{background:#2c2c38;color:#f2f2f5}button:disabled{opacity:.5;cursor:wait}
-input[type=text],input[type=password],textarea,select{width:100%;background:#121218;color:#f2f2f5;border:1px solid #38384a;border-radius:10px;padding:12px;font-size:15px;margin:6px 0 12px}
+input[type=text],input[type=password],input[type=file],textarea,select{width:100%;max-width:100%;min-width:0;background:#121218;color:#f2f2f5;border:1px solid #38384a;border-radius:10px;padding:12px;font-size:15px;margin:6px 0 12px}
 label{font-weight:600;display:block;margin-top:10px}.hint{color:#b9b9c7;font-size:14px;font-weight:400}
-pre{background:#121218;border:1px solid #2c2c38;border-radius:10px;padding:14px;overflow:auto;font-size:13px}
+pre{background:#121218;border:1px solid #2c2c38;border-radius:10px;padding:14px;overflow:auto;font-size:13px;max-width:100%;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .pill{display:inline-block;background:#123d24;color:#5eeaa0;border-radius:999px;padding:3px 12px;font-size:13px;font-weight:700}
 .pill.warn{background:#4a2b00;color:#ffb84d}.pill.off{background:#2c2c38;color:#b9b9c7}
-.step{border:1px solid #2c2c38;border-radius:12px;padding:16px;margin:12px 0}.step h3{margin:0 0 8px}
+.step{border:1px solid #2c2c38;border-radius:12px;padding:16px;margin:12px 0;min-width:0;max-width:100%}.step h3{margin:0 0 8px}
 .step.done{border-color:#1f7a45}.num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#fd1d1d;color:#fff;font-weight:700;margin-right:8px}
-a{color:#ff8a5c}.msg{margin-top:12px;white-space:pre-wrap}.err{color:#ff7b7b}.ok{color:#5eeaa0}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:16px;max-width:460px;width:92%}
-.post{border-top:1px solid #2c2c38;padding:10px 0}
+a{color:#ff8a5c;overflow-wrap:anywhere}.msg{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}.err{color:#ff7b7b}.ok{color:#5eeaa0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;min-width:0;max-width:100%}
+.row>*{min-width:0}
+dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:16px;max-width:min(460px,92vw);width:92%}
+.post{border-top:1px solid #2c2c38;padding:10px 0;min-width:0;max-width:100%}
+@media (max-width:640px){main{padding:14px 10px 48px}.card{padding:16px}header{padding:22px 16px}button{padding:11px 16px}}
 </style></head><body>
 <header><h1>Instagram Posting MCP Bridge</h1><p>Post to Instagram through your AI — without opening the app. Everything stays on this PC.</p></header>
 <main>

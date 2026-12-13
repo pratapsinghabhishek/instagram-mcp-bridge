@@ -113,7 +113,7 @@ function isLocalOnlyFile(fileOrUrl: string): boolean {
  * (a video frame) instead and the result carries a clear warning —
  * never a silent drop, never a failed post over a cover.
  */
-async function coverOrThumb(
+export async function coverOrThumb(
   cover: string,
   account: Account,
 ): Promise<{ coverUrl?: string; upload?: TempUpload; warning?: string; error?: string }> {
@@ -126,7 +126,14 @@ async function coverOrThumb(
     };
   }
   const r = await mediaUrlOrError(cover, "Cover", account);
-  if (r.error) return { error: r.error };
+  if (r.error) {
+    // A cover must never sink the whole post: fall back to a video
+    // frame (thumb_offset) and warn clearly instead of failing.
+    return {
+      warning:
+        `The cover image was NOT used (${r.error}) The reel uses a video frame as its cover instead.`,
+    };
+  }
   return { coverUrl: r.url, upload: r.upload };
 }
 
@@ -207,7 +214,10 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
     media_type: "REELS",
     cover_url: cover.coverUrl,
     caption: fullCaption(args.caption, args.hashtags) || undefined,
-    thumb_offset: 0,
+    // No usable cover image (omitted, or upload fell back): a video
+    // frame becomes the cover. Works on both the local resumable path
+    // and the public-URL path — same container params either way.
+    thumb_offset: cover.coverUrl ? undefined : 0,
   };
   let videoUpload: TempUpload | undefined;
   const unwrap = (r: { content: { text: string }[] }) => JSON.parse(r.content[0].text) as Record<string, unknown>;
@@ -245,13 +255,14 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   server.tool(
     "post_reel",
     `${APPROVAL} Publish a Reel (video under 90 seconds, under 100 MB, vertical 1080x1920). ` +
-      `A cover image is required (a local cover is used when a temp-upload ticket exists; otherwise a video frame becomes the cover and the result warns). ` +
+      `The cover image is optional — omit it and a frame from the video becomes the cover. ` +
+      `If a cover is passed, a local cover is used when a temp-upload ticket exists; otherwise a video frame becomes the cover and the result warns. ` +
       `The video may be a local file (uploaded directly to Meta) or a public https URL.`,
     {
       file: z.string().describe("Local path to the MP4/MOV video, or a public https video URL"),
       caption: z.string().default(""),
       hashtags: z.array(z.string()).default([]),
-      cover: z.string().describe("Local path to a JPEG/PNG cover image, or a public https image URL"),
+      cover: z.string().optional().describe("Optional cover image: local path to a JPEG/PNG, or a public https image URL. Omit it to use a frame from the video as the cover."),
       comments_enabled: z.boolean().default(true),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
@@ -351,13 +362,14 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   server.tool(
     "schedule_post",
     `${APPROVAL} Schedule a Reel or feed image for a future time instead of publishing now. ` +
+      `For a reel the cover image is optional — omit it and a frame from the video becomes the cover. ` +
       `Instagram does not let this bridge list, edit or cancel a scheduled post — check it in the Instagram app after scheduling.`,
     {
       file: z.string().describe("Local path or public https URL of the video/image"),
       kind: z.enum(["reel", "image"]).default("reel"),
       caption: z.string().default(""),
       hashtags: z.array(z.string()).default([]),
-      cover: z.string().optional().describe("Cover image for a reel (required for reels)"),
+      cover: z.string().optional().describe("Optional cover image for a reel: local path or public https URL. Omit it to use a frame from the video as the cover."),
       publish_at: z.string().describe("Future time, RFC 3339, e.g. 2026-12-04T08:30:00+05:30"),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
@@ -373,7 +385,6 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       if (args.kind === "reel" && args.cover) checks.push(checkImage(args.cover));
       const v = mergeResults(...checks);
       if (!v.ok) return fail("Validation failed — nothing was scheduled.", v);
-      if (args.kind === "reel" && !args.cover) return fail("A reel needs a cover image. Pass 'cover'.", v);
       if (!canCallLiveFor(acct.account)) {
         return ok({
           ok: true,
@@ -395,11 +406,16 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         let coverWarning: string | undefined;
         if (args.kind === "reel") {
           containerParams.media_type = "REELS";
-          const cover = await coverOrThumb(args.cover as string, acct.account);
-          if (cover.error) return fail(cover.error, v);
-          containerParams.cover_url = cover.coverUrl;
-          coverUpload = cover.upload;
-          coverWarning = cover.warning;
+          if (args.cover) {
+            const cover = await coverOrThumb(args.cover, acct.account);
+            if (cover.error) return fail(cover.error, v);
+            containerParams.cover_url = cover.coverUrl;
+            coverUpload = cover.upload;
+            coverWarning = cover.warning;
+          }
+          // Cover omitted (or its upload fell back): a video frame
+          // becomes the cover, on both resumable and URL paths.
+          if (!containerParams.cover_url) containerParams.thumb_offset = 0;
         }
         // Local reel video: resumable direct upload (no ticket needed).
         // The bytes live at Meta from now, so no 24h temp-file expiry —

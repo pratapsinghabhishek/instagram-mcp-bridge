@@ -47,7 +47,7 @@ if (!Number.isInteger(portVal) || portVal < (ephemeralOk ? 0 : 1) || portVal > 6
 const httpPort = portVal;
 
 const TOOL_DESCRIPTIONS: Record<string, string> = {
-  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover required) — approval required first",
+  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover optional) — approval required first",
   post_feed_image: "Publish a feed photo — approval required first",
   post_story: "Publish a Story (image or video) — approval required first",
   schedule_post: "Schedule a reel/image for a future time — approval required first",

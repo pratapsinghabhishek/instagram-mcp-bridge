@@ -22,7 +22,7 @@
  *     in production until one real upload round-trips against your bucket.
  */
 import { createReadStream } from "node:fs";
-import { rename, unlink, stat, mkdir } from "node:fs/promises";
+import { rename, copyFile, unlink, stat, mkdir } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { signRequest } from "./sigv4.js";
@@ -52,9 +52,18 @@ export class LocalFilesystemStorage {
     return join(this.dir, basename(mediaId));
   }
 
-  async save(mediaId, tmpPath) {
+  async save(mediaId, tmpPath, _contentType, renameFn = rename) {
     await mkdir(this.dir, { recursive: true });
-    await rename(tmpPath, this.pathFor(mediaId));
+    try {
+      await renameFn(tmpPath, this.pathFor(mediaId));
+    } catch (err) {
+      // Uploads land in os.tmpdir(), which is often a different
+      // filesystem than MEDIA_DIR (tmpfs vs disk, C: vs D:) — rename
+      // then fails with EXDEV. Copy + unlink works across devices.
+      if (err.code !== "EXDEV") throw err;
+      await copyFile(tmpPath, this.pathFor(mediaId));
+      await unlink(tmpPath);
+    }
     const { size } = await stat(this.pathFor(mediaId));
     return { bytes: size };
   }

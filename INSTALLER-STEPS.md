@@ -30,7 +30,7 @@ What it does NOT do in v1:
 - It checks size / duration / ratio / caption length only, then posts after your approval.
 
 Limits:
-- Reels via API: under 90 seconds, under 100 MB, vertical 1080x1920, cover required.
+- Reels via API: under 90 seconds, under 100 MB, vertical 1080x1920. Cover image optional — omitted, a frame from the video becomes the cover.
 - Caption + hashtags: max 2,200 characters.
 - Needs a Business or Creator Instagram account, connected to a Facebook Page.
 - Instagram Graph API needs a public https URL for video/image/cover, not a local file path. Use a public link, or set IG_PUBLIC_BASE_URL, or use dry-run first. (The backend temp-upload service exists but the bridge does not use it yet — a local file alone cannot be posted today.)

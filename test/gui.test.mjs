@@ -80,6 +80,14 @@ test("dashboard needs session token; API rejects wrong token and bad origin", as
     assert.ok(html.includes("showTokenPaste()"));
     assert.match(html, /Paste a token instead/);
     assert.ok(!html.includes("cdn") && !/src="https?:/.test(html), "no external assets");
+    // Responsive: no horizontal scroll at 1024/1366 — grid column can shrink
+    // below content min-width, cards/rows/pre wrap instead of overflowing.
+    assert.match(html, /grid-template-columns:minmax\(0,1fr\)/);
+    assert.match(html, /main\{width:100%;max-width:860px/);
+    assert.match(html, /\.card\{[^}]*min-width:0;max-width:100%/);
+    assert.match(html, /pre\{[^}]*max-width:100%;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere/);
+    assert.match(html, /overflow-x:hidden/);
+    assert.match(html, /\.row>\*\{min-width:0\}/);
     const bad = await call("/api/status", undefined, "wrong-token-wrong-token-wrong-token-0000");
     assert.equal(bad.status, 401);
     const origin = await fetch(base + "/api/status", { headers: { "X-Gui-Token": gui.token, Origin: "https://evil.example" } });

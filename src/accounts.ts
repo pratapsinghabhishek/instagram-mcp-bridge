@@ -38,7 +38,8 @@
  * startup.ts), so a default switch made by set_default_account is
  * visible to the very next tool call in the same running bridge.
  */
-import { existsSync, readFileSync, writeFileSync, renameSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { renameSyncWithFallback } from "./fs-utils.js";
 import { join } from "node:path";
 import { config, bridgeDir } from "./config.js";
 import { storeToken, retrieveToken, storedTokenFromEntry, tokenStoreEnabled, tokenStoreKind } from "./token-store.js";
@@ -127,7 +128,7 @@ function writeConfigJsonAtomic(cfg: Record<string, unknown>): boolean {
   const tmp = `${p}.tmp-${process.pid}`;
   try {
     writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
-    renameSync(tmp, p);
+    renameSyncWithFallback(tmp, p);
     try { chmodSync(p, 0o600); } catch { /* Windows: mode is best-effort */ }
     return true;
   } catch {

@@ -118,3 +118,19 @@ test("issueUploadTicket: at most 5 tickets per user per day — the 6th is refus
   for (let i = 0; i < 5; i++) assert.ok(await issueUploadTicket(db, finder, "deliv-cap"), `ticket ${i + 1} should be issued`);
   assert.equal(await issueUploadTicket(db, finder, "deliv-cap"), null, "6th ticket must be refused — reconnect for a fresh delivery token");
 });
+
+test("LocalFilesystemStorage.save: EXDEV (tmpdir on another device) falls back to copy + unlink", async () => {
+  const { writeFileSync, existsSync, readFileSync } = await import("node:fs");
+  const storage = await freshStorage();
+  const tmpPath = join(mkdtempSync(join(tmpdir(), "ig-bridge-upload-")), "upload.bin");
+  writeFileSync(tmpPath, "cover-bytes");
+  const exdevRename = async () => {
+    const e = new Error("EXDEV: cross-device link not permitted");
+    e.code = "EXDEV";
+    throw e;
+  };
+  const { bytes } = await storage.save("abc123.png", tmpPath, "image/png", exdevRename);
+  assert.equal(bytes, "cover-bytes".length);
+  assert.equal(readFileSync(storage.pathFor("abc123.png"), "utf-8"), "cover-bytes");
+  assert.equal(existsSync(tmpPath), false);
+});
