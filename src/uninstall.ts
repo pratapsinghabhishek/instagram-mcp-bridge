@@ -13,39 +13,41 @@
  * is single-use.
  *
  * What uninstalling does (after the final click):
- *  1. Stops the bridge and the wake helper (best effort — sends SIGTERM
- *     to the recorded PIDs, if any; the uninstall server then exits).
- *  2. Removes auto-start (Mode 1) entries, if they exist:
- *     Windows: the Run registry value / Start Menu shortcut the
- *     installer created; macOS: the LaunchAgent plist; Linux: the
- *     systemd user unit / autostart .desktop file. Missing = skipped.
- *  3. Deletes the bridge's own files (dist, node_modules, scripts).
- *  4. Deletes secret/config files (.env, config.json, .wake-secret,
- *     .uninstall-request.json) ONLY if the user ticked
+ *  1. The caller first disables web-AI access server-side, best
+ *     effort (relay.disable()), so connected web AIs are revoked
+ *     even though this PC is about to stop polling.
+ *  2. Removes BOTH auto-start entries (wake helper + web relay):
+ *     Windows HKCU Run values + Start Menu shortcut; macOS both
+ *     LaunchAgent plists; Linux both autostart .desktop files and
+ *     any systemd user units. Missing = skipped.
+ *  3. Deletes secret/config files (.env, config.json, .wake-secret)
+ *     from the app-data settings folder — and any legacy copies
+ *     beside the program file — ONLY if the user ticked
  *     "Also delete my Instagram token and settings" on Step 2
- *     (ticked by default). The token is never uploaded anywhere.
- *  5. Shows the final page: "Thank you for using us".
+ *     (ticked by default). Without that explicit choice the settings
+ *     folder is kept untouched, so a reinstall reconnects instantly.
+ *     The token is never uploaded anywhere.
+ *  4. Shows the final page: "Thank you for using us".
  *
- * Feedback is optional, local-only, and never uploaded. In this v1
- * prototype it is written to uninstall-feedback.json next to the
- * install (so the user can see what was recorded) and is deleted
- * along with the install when the user chooses a full delete.
- * The production installer / tray app will open uninstall.html in
- * the user's default browser; this prototype serves it on localhost.
+ * Feedback is optional, local-only, and never uploaded. It is written
+ * to uninstall-feedback.json in the settings folder.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { bridgeDir as configBridgeDir } from "./config.js";
+import {
+  configDir as configSettingsDir, ensureParentDir, installDir as configInstallDir,
+} from "./config.js";
+import { MAC_RELAY_LABEL, MAC_WAKE_LABEL, WIN_RELAY_VALUE, WIN_RUN_KEY, WIN_WAKE_VALUE } from "./startup.js";
 
 export const UNINSTALL_PORT = Number(process.env.UNINSTALL_PORT || 8790);
 export const UNINSTALL_TOKEN_TTL_MS = 15 * 60_000; // 15 minutes
 export const THANK_YOU_MESSAGE = "Thank you for using us";
 
-/** Folder the bridge is installed in — see src/config.ts (SEA-aware). */
+/** Settings folder (app-data for the downloaded program) — src/config.ts. */
 export function bridgeDir(): string {
-  return configBridgeDir();
+  return configSettingsDir();
 }
 
 function requestFile(): string {
@@ -71,6 +73,7 @@ export function createUninstallRequest(reason?: string): { token: string; url: s
     reason: reason || "",
     used: false,
   };
+  ensureParentDir(requestFile());
   writeFileSync(requestFile(), JSON.stringify(req, null, 2), { mode: 0o600 });
   return {
     token,
@@ -115,6 +118,22 @@ export interface UninstallResult {
   feedbackRecorded: boolean;
 }
 
+export interface UninstallOptions {
+  deleteToken: boolean;
+  feedbackReason?: string;
+  feedbackText?: string;
+  /** Test seams / explicit folders. */
+  platform?: NodeJS.Platform;
+  home?: string;
+  settingsDir?: string;
+  installDir?: string;
+  appDataDir?: string;
+  /** Result of the caller's best-effort server-side relay disable. */
+  relayDisable?: "disabled" | "failed" | "not_enabled";
+  /** Injectable command runner (tests capture the reg deletes). */
+  runCommand?: (file: string, args: string[]) => void;
+}
+
 function removeIfExists(path: string, removed: string[], label: string): void {
   if (existsSync(path)) {
     try {
@@ -122,32 +141,34 @@ function removeIfExists(path: string, removed: string[], label: string): void {
       removed.push(label);
     } catch {
       // Best effort — a file in use on Windows is reported, not fatal.
-      removed.push(`${label} (could not remove — it may be in use; delete it by hand)`);
+      removed.push(`${label} (could not remove — it may be in use; delete it by hand: ${path})`);
     }
   }
 }
 
-function removeAutoStart(removed: string[]): void {
-  const dir = bridgeDir();
-  if (process.platform === "win32") {
-    // The installer (Inno Setup, see INSTALL.md) registers the wake helper
-    // under HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
-    // Removing it needs reg.exe; failure is non-fatal and reported.
-    execFile("reg", ["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "InstagramMCPBridge", "/f"], () => {
-      /* best effort — the result is checked by the installer, not the bridge */
-    });
-    removed.push("Windows auto-start entry (removal requested)");
-    const startMenu = join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs", "Instagram MCP Bridge.lnk");
+function removeAutoStart(removed: string[], opts: UninstallOptions): void {
+  const platform = opts.platform ?? process.platform;
+  const home = opts.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
+  const run = opts.runCommand ?? ((file: string, args: string[]) => {
+    execFile(file, args, { windowsHide: true }, () => { /* best effort */ });
+  });
+  if (platform === "win32") {
+    for (const value of [WIN_WAKE_VALUE, WIN_RELAY_VALUE]) {
+      run("reg", ["delete", WIN_RUN_KEY, "/v", value, "/f"]);
+    }
+    removed.push("Windows auto-start entries for the wake helper and web relay (removal requested)");
+    const appData = opts.appDataDir ?? process.env.APPDATA ?? join(home, "AppData", "Roaming");
+    const startMenu = join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Instagram MCP Bridge.lnk");
     removeIfExists(startMenu, removed, "Start Menu shortcut");
-  } else if (process.platform === "darwin") {
-    const plist = join(process.env.HOME || "", "Library", "LaunchAgents", "com.instagram-mcp-bridge.plist");
-    removeIfExists(plist, removed, "macOS LaunchAgent (auto-start)");
+  } else if (platform === "darwin") {
+    removeIfExists(join(home, "Library", "LaunchAgents", `${MAC_WAKE_LABEL}.plist`), removed, "macOS LaunchAgent (wake helper auto-start)");
+    removeIfExists(join(home, "Library", "LaunchAgents", `${MAC_RELAY_LABEL}.plist`), removed, "macOS LaunchAgent (web relay auto-start)");
   } else {
-    const home = process.env.HOME || "";
-    removeIfExists(join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"), removed, "Linux autostart entry");
-    removeIfExists(join(home, ".config", "systemd", "user", "instagram-mcp-bridge.service"), removed, "Linux systemd user unit");
+    removeIfExists(join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"), removed, "Linux autostart entry (wake helper)");
+    removeIfExists(join(home, ".config", "autostart", "instagram-mcp-bridge-relay.desktop"), removed, "Linux autostart entry (web relay)");
+    removeIfExists(join(home, ".config", "systemd", "user", "instagram-mcp-bridge.service"), removed, "Linux systemd user unit (wake helper)");
+    removeIfExists(join(home, ".config", "systemd", "user", "instagram-mcp-bridge-relay.service"), removed, "Linux systemd user unit (web relay)");
   }
-  void dir;
 }
 
 /**
@@ -155,12 +176,9 @@ function removeAutoStart(removed: string[]): void {
  * button, after consumeUninstallToken() has succeeded. Never call this
  * from an MCP tool directly.
  */
-export function performUninstall(opts: {
-  deleteToken: boolean;
-  feedbackReason?: string;
-  feedbackText?: string;
-}): UninstallResult {
-  const dir = bridgeDir();
+export function performUninstall(opts: UninstallOptions): UninstallResult {
+  const settings = opts.settingsDir ?? bridgeDir();
+  const install = opts.installDir ?? configInstallDir();
   const removed: string[] = [];
   const kept: string[] = [];
   let feedbackRecorded = false;
@@ -168,8 +186,10 @@ export function performUninstall(opts: {
   // Optional feedback — local only, never uploaded.
   if (opts.feedbackReason || opts.feedbackText) {
     try {
+      const p = join(settings, "uninstall-feedback.json");
+      ensureParentDir(p);
       writeFileSync(
-        join(dir, "uninstall-feedback.json"),
+        p,
         JSON.stringify(
           { reason: opts.feedbackReason || "", text: opts.feedbackText || "", at: new Date().toISOString() },
           null,
@@ -183,50 +203,68 @@ export function performUninstall(opts: {
     }
   }
 
+  // 0. Web-AI access: the caller disables it server-side first.
+  if (opts.relayDisable === "disabled") {
+    removed.push("Web AI access disabled and connected web AIs revoked on the server");
+  } else if (opts.relayDisable === "failed") {
+    kept.push(
+      "Web AI access could not be revoked on the server (no connection?) — it stays unreachable while this PC is not running the bridge. " +
+      "If you reinstall later, turn Web AI access on and off once while online to complete the revocation.",
+    );
+  }
+
   // 1. Stop auto-start first, so nothing comes back after a reboot.
-  removeAutoStart(removed);
+  removeAutoStart(removed, opts);
 
-  // 2. Stop the wake helper / bridge is handled by the caller
-  // (uninstall-server exits after responding, and the installer
-  // kills the wake helper process). Record it here.
-  removed.push("Bridge + wake helper stopped (server exits after this response)");
+  // 2. Temporary GUI uploads and the consumed request always go.
+  removeIfExists(join(settings, ".gui-uploads"), removed, "Temporary dashboard uploads");
+  removeIfExists(join(settings, ".uninstall-request.json"), removed, "Uninstall request (single-use token used up)");
+  removed.push("Bridge, wake helper and web relay stopped (server exits after this response)");
 
-  // 3. Secrets / config — only when the user ticked the box on Step 2.
+  // 3. Secrets / settings — ONLY with the user's explicit tick.
   if (opts.deleteToken) {
     for (const [file, label] of [
       [".env", "Instagram token file (.env)"],
       ["config.json", "Local settings (config.json)"],
       [".wake-secret", "Wake secret (.wake-secret)"],
     ] as const) {
-      removeIfExists(join(dir, file), removed, label);
+      removeIfExists(join(settings, file), removed, label);
+      // Legacy beside-the-program copies hold the same secrets; a
+      // full delete must not leave a stale token behind there.
+      if (install !== settings) {
+        removeIfExists(join(install, file), removed, `${label} (old copy next to the program file)`);
+      }
     }
   } else {
-    kept.push(".env, config.json, .wake-secret (you chose to keep your Instagram token and settings)");
+    kept.push(
+      `Your Instagram token and settings in ${settings} (you chose to keep them — reinstalling will reconnect instantly; ` +
+      `delete that folder by hand if you change your mind)`,
+    );
   }
 
-  // 4. The bridge's own code. The uninstall server keeps running just
-  // long enough to send the thank-you page, then exits; the installer
-  // (or the user) removes the remaining folder. We delete what is safe
-  // to delete while running: node_modules and dist are left to the
-  // installer because deleting a running process's own files fails on
-  // Windows. Report that honestly instead of pretending.
-  removed.push("Uninstall request consumed (single-use token used up)");
+  // 4. The program file itself: a running program cannot delete its
+  // own file on Windows, so say so honestly instead of pretending.
   kept.push(
-    "Install folder (dist, node_modules) — the installer removes this after the server exits; on Windows a running program cannot delete its own files. If the folder is still there after the thank-you page, delete it by hand.",
+    `Program file in ${install} — delete it (and uninstall.html next to it) by hand to finish; ` +
+    `on Windows a running program cannot delete its own files.`,
   );
-  if (feedbackRecorded) kept.push("uninstall-feedback.json (your feedback, local only — delete the install folder to remove it)");
+  if (feedbackRecorded) kept.push(`uninstall-feedback.json in ${settings} (your feedback, local only)`);
 
   return { ok: true, message: THANK_YOU_MESSAGE, removed, kept, feedbackRecorded };
 }
 
-/** Paths the installer should delete after the server exits (Windows-safe). */
+/** Folder holding the program file, for the installer/manual cleanup. */
 export function installFolder(): string {
-  return bridgeDir();
+  return configInstallDir();
 }
 
 export function uninstallPagePath(): string {
-  const dir = bridgeDir();
-  const candidates = [join(dir, "uninstall.html"), join(dir, "dist", "uninstall.html")];
+  const install = configInstallDir();
+  const candidates = [
+    join(install, "uninstall.html"),
+    join(install, "dist", "uninstall.html"),
+    join(bridgeDir(), "uninstall.html"),
+  ];
   for (const c of candidates) if (existsSync(c)) return c;
   return candidates[0];
 }

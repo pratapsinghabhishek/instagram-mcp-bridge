@@ -36,7 +36,7 @@ const { registerTools } = await import("../dist/tools.js");
 // Capture tool definitions + handlers without a real MCP server.
 const tools = new Map();
 registerTools(
-  { tool: (name, description, schema, handler) => tools.set(name, { description, schema, handler }) },
+  { tool: (name, description, schema, annotations, handler) => tools.set(name, { description, schema, annotations, handler }) },
   { poke: () => {} },
 );
 

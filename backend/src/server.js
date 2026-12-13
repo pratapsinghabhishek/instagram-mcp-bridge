@@ -16,6 +16,9 @@
  *   DELETE /media/:id              delete a temp file (delete_token required)
  *   POST /stats/download           anonymous installer-download count
  *   GET  /stats/downloads          public aggregate download totals
+ *   POST /relay/*                  web-relay bridge channel (enroll/poll/…)
+ *   POST /u/:relay_id/mcp          per-user MCP endpoint for web AIs,
+ *                                  OAuth 2.1 (see src/relay.js)
  *
  * Token rule: an Instagram token rests in process memory only between
  * the Meta callback and the bridge's one-time pickup (<=10 min, hash-
@@ -50,6 +53,7 @@ import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, render
 import { PendingResults } from "./pending-results.js";
 import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, refreshUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
 import { createStorageFromEnv } from "./storage.js";
+import { createRelayHandler } from "./relay.js";
 
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)
@@ -70,6 +74,10 @@ export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || "127.0.0.1",
   publicUrl: (process.env.BACKEND_PUBLIC_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/$/, ""),
+  // Explicit public base for relay/MCP URLs. PUBLIC_BASE_URL wins, then
+  // BACKEND_PUBLIC_URL; when neither is set the relay derives it from the
+  // request Host header over https (see relay.js baseFor).
+  publicBaseUrl: (process.env.PUBLIC_BASE_URL || process.env.BACKEND_PUBLIC_URL || "").replace(/\/$/, ""),
   trustProxy: (process.env.TRUST_PROXY || "false").toLowerCase() === "true",
   metaAppId: process.env.META_APP_ID || "",
   metaAppSecret: process.env.META_APP_SECRET || "",
@@ -136,7 +144,14 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
 function clientIp(req) {
   if (config.trustProxy) {
     const forwarded = req.headers["x-forwarded-for"];
-    if (typeof forwarded === "string") return forwarded.split(",")[0].trim();
+    if (typeof forwarded === "string") {
+      // The LAST entry is the one appended by our one trusted proxy
+      // (Render); earlier entries are client-supplied and spoofable —
+      // trusting the first would let anyone rotate a fake IP per
+      // request and walk straight through every per-IP rate limit.
+      const last = forwarded.split(",").pop().trim();
+      if (/^[0-9A-Fa-f.:]{3,64}$/.test(last)) return last;
+    }
   }
   return req.socket.remoteAddress || "unknown";
 }
@@ -146,7 +161,7 @@ function clientIp(req) {
 // fake Meta server, without touching the real one.
 // ---------------------------------------------------------------------------
 
-export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingResults = new PendingResults() } = {}) {
+export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingResults = new PendingResults(), relayOptions = {}, dnsLookup = null } = {}) {
   const limiter = new RateLimiter();
   const limits = {
     oauthStart: { capacity: 30, refill: 30 / 3600 }, // 30/hour per IP
@@ -167,6 +182,26 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
     }
     return false;
   }
+
+  // Web relay + OAuth 2.1 for web AI clients (src/relay.js). Shares the
+  // rate limiter and DB handle; the Instagram token never touches it.
+  const relay = createRelayHandler({
+    db,
+    logger,
+    fetchFn,
+    dnsLookup,
+    limiter,
+    clientIp,
+    options: relayOptions,
+    baseUrlFor: (req) => {
+      const fromEnv = (process.env.PUBLIC_BASE_URL || config.publicBaseUrl || "").replace(/\/$/, "");
+      if (fromEnv) return fromEnv;
+      // X-Forwarded-Host is NOT trusted: it is client-spoofable behind
+      // the proxy and would poison issuer/resource URLs. The relay
+      // falls back to https://<Host>, which the proxy forwards as-is.
+      return null;
+    },
+  });
 
   /**
    * OAuth callback failure: browsers (the user arriving from Facebook)
@@ -217,6 +252,9 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             "DELETE /media/:id",
             "POST /stats/download",
             "GET /stats/downloads",
+            "POST /relay/enroll | /relay/poll | /relay/respond | /relay/approval",
+            "POST /relay/clients | /relay/clients/revoke | /relay/disable",
+            "POST /u/:relay_id/mcp (OAuth 2.1, see /.well-known/oauth-protected-resource/u/:relay_id/mcp)",
           ],
         });
       }
@@ -442,14 +480,17 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         return sendJson(res, 200, { totals: await downloadStats(db, 30) });
       }
 
-      return sendJson(res, 404, { error: "not_found", message: `No route: ${method} ${path}` });
+      // --- Web relay + per-user OAuth/MCP (src/relay.js) -------------------
+      if (await relay.handle(req, res, u)) return;
+
+      return sendJson(res, 404, { error: "not_found", message: "No such route." });
     } catch (err) {
-      logger("ERROR", "request failed", { message: err.message, path });
+      logger("ERROR", "request failed", { message: err.message, path: String(path).slice(0, 200) });
       if (!res.headersSent) sendJson(res, 500, { error: "internal_error", message: "Something went wrong on the server. Try again." });
     }
   }
 
-  return { handler, limiter, pendingResults };
+  return { handler, limiter, pendingResults, relay };
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +517,13 @@ export async function startServer() {
   });
   const { handler, limiter } = createApp({ db, storage });
   const server = createServer(handler);
+  // Slowloris / connection-exhaustion bounds for the single instance.
+  // requestTimeout must stay above the relay's 90s MCP wait and a slow
+  // 8MB bridge respond upload; headers must arrive promptly.
+  server.headersTimeout = 30_000;
+  server.requestTimeout = 180_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxConnections = 2000;
 
   // Hourly housekeeping: purge expired DB rows, delete expired media files,
   // and prune idle rate-limiter buckets so the in-memory map cannot grow
@@ -485,7 +533,7 @@ export async function startServer() {
       limiter.prune();
       const purged = await purgeExpired(db);
       const swept = await sweepExpired(db, storage);
-      if (purged.states + purged.tickets + swept.deleted > 0) {
+      if (purged.states + purged.tickets + (purged.relayCodes ?? 0) + (purged.relayTokens ?? 0) + swept.deleted > 0) {
         log("INFO", "sweep done", { ...purged, mediaDeleted: swept.deleted });
       }
     } catch (err) {
@@ -500,6 +548,9 @@ export async function startServer() {
     log("INFO", `database: ${isPostgres ? "postgres" : "sqlite"}`);
     if (!config.metaAppId || !config.metaAppSecret) {
       log("WARN", "META_APP_ID / META_APP_SECRET are NOT set — /oauth/instagram/start will answer 503 until they are. See backend/README.md.");
+    }
+    if (!config.publicBaseUrl) {
+      log("WARN", "PUBLIC_BASE_URL / BACKEND_PUBLIC_URL is not set — relay issuer/resource URLs will be derived from the request Host header. Set BACKEND_PUBLIC_URL to the public https URL in production.");
     }
     if (!config.publicUrl.startsWith("https://")) {
       log("WARN", "BACKEND_PUBLIC_URL is not https — fine for local dev, NOT for production. Set an https public URL before deploying.");

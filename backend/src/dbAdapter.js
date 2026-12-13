@@ -53,6 +53,26 @@ export const bumpServedCount = impl.bumpServedCount;
 export const recordDownload = impl.recordDownload;
 export const downloadStats = impl.downloadStats;
 export const purgeExpired = impl.purgeExpired;
+// Web relay + OAuth 2.1 (src/relay.js)
+export const getRelay = impl.getRelay;
+export const createRelay = impl.createRelay;
+export const touchRelayEnroll = impl.touchRelayEnroll;
+export const deleteRelay = impl.deleteRelay;
+export const createRelayClient = impl.createRelayClient;
+export const getRelayClientByClientId = impl.getRelayClientByClientId;
+export const getRelayClientByRecordId = impl.getRelayClientByRecordId;
+export const listRelayClients = impl.listRelayClients;
+export const countRelayClients = impl.countRelayClients;
+export const touchRelayClient = impl.touchRelayClient;
+export const revokeRelayClient = impl.revokeRelayClient;
+export const pruneInactiveRelayClients = impl.pruneInactiveRelayClients;
+export const createRelayCode = impl.createRelayCode;
+export const getRelayCode = impl.getRelayCode;
+export const consumeRelayCode = impl.consumeRelayCode;
+export const createRelayToken = impl.createRelayToken;
+export const getRelayToken = impl.getRelayToken;
+export const revokeRelayToken = impl.revokeRelayToken;
+export const revokeRelayTokenFamily = impl.revokeRelayTokenFamily;
 
 export async function openDatabase({ databaseUrl, dbPath }) {
   if (databaseUrl) {

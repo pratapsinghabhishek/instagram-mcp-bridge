@@ -11,9 +11,9 @@
  */
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bridgeDir, config, isSingleExecutable } from "./config.js";
+import { configDir, config, isSingleExecutable } from "./config.js";
 import { listAccountsPublic } from "./accounts.js";
-import { getStartupMode } from "./startup.js";
+import { getAutostartStatus } from "./startup.js";
 
 /** The command a user/AI config should use to launch this install. */
 /** Absolute path of the built entry (dev installs); the binary itself when packaged. */
@@ -33,8 +33,9 @@ export function buildStatusText(): string {
     "=====================================",
     "",
     `Mode: ${config.dryRun ? "dry-run (IG_DRY_RUN=true — nothing will really post)" : "live (posts still need your approval each time)"}`,
-    `Startup: ${getStartupMode() === "auto_start" ? "auto-start (tiny wake helper at login)" : "on-demand (nothing runs at login)"}`,
-    `Folder: ${bridgeDir()}`,
+    `Startup: ${getAutostartStatus().summary}`,
+    `Settings folder: ${configDir()} (kept across updates — replacing the program file does not disconnect Instagram)`,
+    `Program: ${launchCommand()}`,
     "",
   ];
   if (accounts.length === 0) {

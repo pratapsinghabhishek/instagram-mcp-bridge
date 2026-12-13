@@ -14,6 +14,11 @@
  * a Yes/No prompt; only confirm=true (after the user said Yes) changes
  * anything.
  *
+ * ANNOTATIONS: read tools carry readOnlyHint:true and every
+ * posting/settings tool readOnlyHint:false, so web MCP clients
+ * (ChatGPT/Claude/Gemini) classify read vs write correctly — some
+ * only allow write tools, or ask extra confirmation, based on this.
+ *
  * ACCOUNTS: every posting / reading tool takes an optional `account`
  * (account id or username from list_accounts). Omitted → the default
  * account. The account is resolved BEFORE any other check, so an
@@ -209,7 +214,7 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
     cover = await coverOrThumb(args.cover, acct.account);
     if (cover.error) return { ok: false, error: cover.error, details: v };
   }
-  const extra = cover.warning ? { cover_warning: cover.warning } : {};
+  const extra = { ...(cover.warning ? { cover_warning: cover.warning } : {}), ...(v.warnings.length ? { warnings: v.warnings } : {}) };
   const baseParams = {
     media_type: "REELS",
     cover_url: cover.coverUrl,
@@ -266,6 +271,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       comments_enabled: z.boolean().default(true),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: false },
     async (args) => { ctx.poke(); return ok(await postReelCore(args)); },
   );
 
@@ -278,6 +284,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       hashtags: z.array(z.string()).default([]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -291,6 +298,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
           account: acct.account,
           kind: "post_feed_image",
           containerParams: { image_url: img.url, caption: fullCaption(args.caption, args.hashtags) || undefined },
+          extra: v.warnings.length ? { warnings: v.warnings } : {},
         });
       } catch (e) {
         return fail(e instanceof Error ? e.message : String(e), v);
@@ -310,6 +318,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       caption: z.string().default(""),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -320,9 +329,12 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       );
       if (!v.ok) return fail("Validation failed — no Instagram call was made.", v);
       // Stories carry no caption via the Graph API — never pretend one was posted.
-      const captionNote = args.caption.trim()
-        ? { caption_ignored_warning: "Stories have no caption field in the Instagram Graph API, so the caption you passed was NOT posted. Put text on the image/video itself if you need words on the story." }
-        : {};
+      const captionNote = {
+        ...(v.warnings.length ? { warnings: v.warnings } : {}),
+        ...(args.caption.trim()
+          ? { caption_ignored_warning: "Stories have no caption field in the Instagram Graph API, so the caption you passed was NOT posted. Put text on the image/video itself if you need words on the story." }
+          : {}),
+      };
       let mediaUpload: TempUpload | undefined;
       try {
         // Local story VIDEO: direct resumable upload, same as reels.
@@ -373,6 +385,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       publish_at: z.string().describe("Future time, RFC 3339, e.g. 2026-12-04T08:30:00+05:30"),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -393,6 +406,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
           account: publicAccount(acct.account),
           publish_at: args.publish_at,
           container_id: fakeId("container"),
+          ...(v.warnings.length ? { warnings: v.warnings } : {}),
           note: dryRunNote("schedule_post") + " In live mode this creates a container with published_at set.",
         });
       }
@@ -448,6 +462,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         const farFuture = new Date(args.publish_at).getTime() - Date.now() > 20 * 3600_000;
         return ok({ ok: true, account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at,
           ...(coverWarning ? { cover_warning: coverWarning } : {}),
+          ...(v.warnings.length ? { warnings: v.warnings } : {}),
           note:
             "Scheduled. Confirm it in the Instagram app's scheduled section — this bridge cannot list scheduled posts." +
             (mediaUpload?.temporary && farFuture
@@ -474,6 +489,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       limit: z.number().int().min(1).max(50).default(25),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: true },
     async (args) => { ctx.poke(); return ok(await listPostsCore(args)); },
   );
 
@@ -485,6 +501,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       metrics: z.array(z.string()).default(["views", "likes", "comments", "shares", "saves"]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: true },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -505,6 +522,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saves", "follower_count"]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
+    { readOnlyHint: true },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -522,6 +540,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     `${APPROVAL} Change one setting on a post the account owns: turn comments on/off. ` +
       `Note: Instagram Graph API does NOT allow editing a published post's caption — edit captions in the Instagram app.`,
     { media_id: z.string(), comments_enabled: z.boolean(), account: z.string().optional().describe(ACCOUNT_PARAM_DESC) },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const acct = accountOrError(args.account);
@@ -548,6 +567,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       "Nothing is deleted until the user clicks that final button in their own browser. " +
       "The link expires in 15 minutes and works once.",
     { reason: z.string().optional().describe("Optional reason the user gave for uninstalling") },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const created = createUninstallRequest(args.reason);
@@ -579,15 +599,17 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       "it only returns the exact Yes/No question to ask the user. Only call it again with confirm=true " +
       "after the user said Yes to that question. " +
       "auto_start: a tiny wake helper (5–10 MB RAM) starts at login so your AI can wake the bridge when you need to post; " +
-      "the full bridge still shuts itself off after 5 min idle. " +
+      "if Web AI access is enabled, the headless web relay also starts at login so web AIs stay connected after a reboot. " +
+      "The full bridge still shuts itself off after 5 min idle. " +
       "on_demand: nothing runs at login; you start the bridge yourself when you want to post. " +
-      "The mode is saved to config.json (startup_mode) and the OS auto-start entry is created/removed " +
-      "(Windows: HKCU Run value, user hive, no admin; macOS: LaunchAgent plist; Linux: autostart .desktop file). " +
+      "The mode is saved to config.json (startup_mode, in the per-user settings folder) and the OS auto-start entries are created/removed " +
+      "(Windows: HKCU Run values, user hive, no admin; macOS: LaunchAgent plists; Linux: autostart .desktop files). " +
       "If the OS entry cannot be changed, the mode is NOT saved and the tool returns a clear error.",
     {
       mode: z.enum(["auto_start", "on_demand"]).describe("The startup mode to switch to"),
       confirm: z.boolean().default(false).describe("Must be true ONLY after the user said Yes to the switch. With false, nothing changes — the tool only returns the confirmation question."),
     },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       try {
@@ -603,8 +625,8 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
             question_to_ask_user:
               `Do you want to switch the Instagram MCP Bridge to ${result.requested_mode === "auto_start" ? "auto-start" : "on-demand"}? ` +
               (result.requested_mode === "auto_start"
-                ? "A tiny wake helper (5–10 MB RAM) will start when your PC turns on, so your AI can wake the bridge when you need to post. It still turns itself off after 5 minutes idle."
-                : "Nothing will run when your PC turns on. You start the bridge yourself (double-click / On button) when you want to post.") +
+                ? "A tiny wake helper (5–10 MB RAM) will start when your PC turns on, so your AI can wake the bridge when you need to post. If Web AI access is on, the web relay will start at login too. It still turns itself off after 5 minutes idle."
+                : "Nothing will run when your PC turns on — no wake helper and no web relay. You start the bridge yourself (double-click / On button) when you want to post.") +
               ` Current mode is ${result.current_mode}.`,
             instruction_for_ai: result.instruction_for_ai,
           });
@@ -616,7 +638,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
             already_in_mode: true,
             current_mode: result.current_mode,
             requested_mode: result.requested_mode,
-            note: `Already in ${result.current_mode} mode — nothing was changed, no reinstall needed.`,
+            note: `Already in ${result.current_mode} mode — the auto-start entries were re-checked and refreshed (useful after moving the program file), no reinstall needed.`,
           });
         }
         return ok({
@@ -640,6 +662,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       "A token expiring within 7 days is flagged so you can warn the user to reconnect in time; an account with unknown expiry (old single-account setup) shows null, never a guessed number. " +
       "Use the id (or username) from this list as the 'account' on a post, or in set_default_account to change the default.",
     {},
+    { readOnlyHint: true },
     async () => {
       ctx.poke();
       const accounts = listAccountsPublic();
@@ -684,6 +707,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       account: z.string().describe("Account id or username from list_accounts — the account to make the default"),
       confirm: z.boolean().default(false).describe("Must be true ONLY after the user said Yes to the switch. With false, nothing changes — the tool only returns the confirmation question."),
     },
+    { readOnlyHint: false },
     async (args) => {
       ctx.poke();
       const result = requestDefaultAccountChange(args.account, args.confirm);

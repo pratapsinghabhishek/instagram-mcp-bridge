@@ -52,7 +52,7 @@ const { Pool, types } = pg;
 // BIGINT (OID 20) -> JS number. See header: unix-ms values are safe.
 types.setTypeParser(20, (v) => parseInt(v, 10));
 
-const MIGRATIONS = ["001_init.postgres.sql", "002_refresh_tokens.postgres.sql"].map((f) =>
+const MIGRATIONS = ["001_init.postgres.sql", "002_refresh_tokens.postgres.sql", "003_relay.postgres.sql"].map((f) =>
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", f), "utf8"),
 );
 
@@ -291,6 +291,212 @@ export async function downloadStats(db, days = 30) {
 }
 
 // ---------------------------------------------------------------------------
+// Web relay + OAuth 2.1 (see src/relay.js, migrations/003_relay.postgres.sql)
+// Hashes only — identical rules to src/db.js.
+// ---------------------------------------------------------------------------
+
+export async function getRelay(db, relayId) {
+  const { rows } = await db.query(
+    `SELECT relay_id, secret_hash, created_at, last_enroll_at
+     FROM relays WHERE relay_id = $1`,
+    [relayId],
+  );
+  return rows[0] ?? null;
+}
+
+export async function createRelay(db, { relayId, secretHash }) {
+  const now = Date.now();
+  const { rowCount } = await db.query(
+    `INSERT INTO relays (relay_id, secret_hash, created_at, last_enroll_at)
+     VALUES ($1, $2, $3, $4) ON CONFLICT (relay_id) DO NOTHING`,
+    [relayId, secretHash, now, now],
+  );
+  return rowCount > 0;
+}
+
+export async function touchRelayEnroll(db, relayId) {
+  await db.query(`UPDATE relays SET last_enroll_at = $1 WHERE relay_id = $2`, [Date.now(), relayId]);
+}
+
+export async function deleteRelay(db, relayId) {
+  await db.query(`DELETE FROM relay_oauth_tokens WHERE relay_id = $1`, [relayId]);
+  await db.query(`DELETE FROM relay_oauth_codes WHERE relay_id = $1`, [relayId]);
+  await db.query(`DELETE FROM relay_oauth_clients WHERE relay_id = $1`, [relayId]);
+  const { rowCount } = await db.query(`DELETE FROM relays WHERE relay_id = $1`, [relayId]);
+  return rowCount > 0;
+}
+
+export async function createRelayClient(db, c) {
+  await db.query(
+    `INSERT INTO relay_oauth_clients
+       (id, relay_id, client_id, client_name, client_secret_hash,
+        token_endpoint_auth_method, redirect_uris, grant_types,
+        application_type, scope, created_at, last_used_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL)`,
+    [
+      c.id, c.relayId, c.clientId, c.clientName, c.clientSecretHash ?? null,
+      c.tokenEndpointAuthMethod ?? "none", JSON.stringify(c.redirectUris),
+      JSON.stringify(c.grantTypes ?? ["authorization_code", "refresh_token"]),
+      c.applicationType ?? null, c.scope ?? "mcp", Date.now(),
+    ],
+  );
+  return getRelayClientByRecordId(db, c.id);
+}
+
+export async function getRelayClientByClientId(db, relayId, clientId) {
+  const { rows } = await db.query(
+    `SELECT * FROM relay_oauth_clients WHERE relay_id = $1 AND client_id = $2`,
+    [relayId, clientId],
+  );
+  return rows[0] ?? null;
+}
+
+export async function getRelayClientByRecordId(db, recordId) {
+  const { rows } = await db.query(
+    `SELECT * FROM relay_oauth_clients WHERE id = $1`,
+    [recordId],
+  );
+  return rows[0] ?? null;
+}
+
+/** Connected clients only (active token required) — see src/db.js. */
+export async function listRelayClients(db, relayId) {
+  const { rows } = await db.query(
+    `SELECT c.id, c.client_id, c.client_name, c.scope, c.created_at, c.last_used_at
+     FROM relay_oauth_clients c
+     WHERE c.relay_id = $1
+       AND EXISTS (SELECT 1 FROM relay_oauth_tokens t
+                   WHERE t.client_record_id = c.id
+                     AND t.revoked_at IS NULL AND t.expires_at > $2)
+     ORDER BY c.created_at ASC`,
+    [relayId, Date.now()],
+  );
+  return rows;
+}
+
+export async function countRelayClients(db, relayId) {
+  const { rows } = await db.query(
+    `SELECT COUNT(*) AS n FROM relay_oauth_clients WHERE relay_id = $1`,
+    [relayId],
+  );
+  return rows[0]?.n ?? 0;
+}
+
+export async function touchRelayClient(db, recordId) {
+  await db.query(
+    `UPDATE relay_oauth_clients SET last_used_at = $1
+     WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < $3)`,
+    [Date.now(), recordId, Date.now() - 60_000],
+  );
+}
+
+/** Revoke: tokens/codes deleted, registration kept — see src/db.js. */
+export async function revokeRelayClient(db, relayId, recordId) {
+  const { rows } = await db.query(
+    `SELECT id, client_id FROM relay_oauth_clients WHERE relay_id = $1 AND id = $2`,
+    [relayId, recordId],
+  );
+  if (!rows[0]) return false;
+  await db.query(`DELETE FROM relay_oauth_tokens WHERE client_record_id = $1`, [recordId]);
+  await db.query(`DELETE FROM relay_oauth_codes WHERE client_record_id = $1 OR (relay_id = $2 AND client_id = $3)`, [recordId, relayId, rows[0].client_id]);
+  return true;
+}
+
+/** Prune oldest inactive registrations — see src/db.js. */
+export async function pruneInactiveRelayClients(db, relayId, limit) {
+  const now = Date.now();
+  const { rows } = await db.query(
+    `SELECT c.id FROM relay_oauth_clients c
+     WHERE c.relay_id = $1
+       AND NOT EXISTS (SELECT 1 FROM relay_oauth_tokens t
+                       WHERE t.client_record_id = c.id
+                         AND t.revoked_at IS NULL AND t.expires_at > $2)
+       AND NOT EXISTS (SELECT 1 FROM relay_oauth_codes k
+                       WHERE k.client_record_id = c.id
+                         AND k.used_at IS NULL AND k.expires_at > $2)
+     ORDER BY c.created_at ASC LIMIT $3`,
+    [relayId, now, limit],
+  );
+  for (const row of rows) {
+    await db.query(`DELETE FROM relay_oauth_tokens WHERE client_record_id = $1`, [row.id]);
+    await db.query(`DELETE FROM relay_oauth_codes WHERE client_record_id = $1`, [row.id]);
+    await db.query(`DELETE FROM relay_oauth_clients WHERE id = $1`, [row.id]);
+  }
+  return rows.length;
+}
+
+export async function createRelayCode(db, c) {
+  await db.query(
+    `INSERT INTO relay_oauth_codes
+       (code_hash, relay_id, client_record_id, client_id, client_name,
+        redirect_uri, code_challenge, scope, resource, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [
+      c.codeHash, c.relayId, c.clientRecordId ?? null, c.clientId, c.clientName,
+      c.redirectUri, c.codeChallenge, c.scope ?? "mcp", c.resource, Date.now(), c.expiresAt,
+    ],
+  );
+}
+
+export async function getRelayCode(db, codeHash) {
+  const { rows } = await db.query(
+    `SELECT * FROM relay_oauth_codes WHERE code_hash = $1`,
+    [codeHash],
+  );
+  return rows[0] ?? null;
+}
+
+export async function consumeRelayCode(db, codeHash) {
+  const { rows } = await db.query(
+    `UPDATE relay_oauth_codes SET used_at = $1
+     WHERE code_hash = $2 AND used_at IS NULL AND expires_at > $1
+     RETURNING *`,
+    [Date.now(), codeHash],
+  );
+  return rows[0] ?? null;
+}
+
+export async function createRelayToken(db, t) {
+  await db.query(
+    `INSERT INTO relay_oauth_tokens
+       (token_hash, relay_id, client_record_id, client_id, kind, family_id,
+        scope, resource, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      t.tokenHash, t.relayId, t.clientRecordId, t.clientId, t.kind, t.familyId,
+      t.scope ?? "mcp", t.resource, Date.now(), t.expiresAt,
+    ],
+  );
+}
+
+export async function getRelayToken(db, tokenHash) {
+  const { rows } = await db.query(
+    `SELECT * FROM relay_oauth_tokens WHERE token_hash = $1`,
+    [tokenHash],
+  );
+  return rows[0] ?? null;
+}
+
+export async function revokeRelayToken(db, tokenHash) {
+  const { rows } = await db.query(
+    `UPDATE relay_oauth_tokens SET revoked_at = $1
+     WHERE token_hash = $2 AND revoked_at IS NULL AND expires_at > $1
+     RETURNING *`,
+    [Date.now(), tokenHash],
+  );
+  return rows[0] ?? null;
+}
+
+export async function revokeRelayTokenFamily(db, familyId) {
+  const { rowCount } = await db.query(
+    `UPDATE relay_oauth_tokens SET revoked_at = $1
+     WHERE family_id = $2 AND revoked_at IS NULL`,
+    [Date.now(), familyId],
+  );
+  return rowCount;
+}
+
+// ---------------------------------------------------------------------------
 // Housekeeping
 // ---------------------------------------------------------------------------
 
@@ -307,5 +513,7 @@ export async function purgeExpired(db, now = Date.now()) {
   );
   const tickets = await db.query(`DELETE FROM upload_tickets WHERE expires_at <= $1`, [now]);
   const refresh = await db.query(`DELETE FROM refresh_tokens WHERE expires_at <= $1`, [now]);
-  return { states: states.rowCount, completed: completed.rowCount, tickets: tickets.rowCount, refresh: refresh.rowCount };
+  const relayCodes = await db.query(`DELETE FROM relay_oauth_codes WHERE expires_at <= $1`, [now]);
+  const relayTokens = await db.query(`DELETE FROM relay_oauth_tokens WHERE expires_at <= $1`, [now]);
+  return { states: states.rowCount, completed: completed.rowCount, tickets: tickets.rowCount, refresh: refresh.rowCount, relayCodes: relayCodes.rowCount, relayTokens: relayTokens.rowCount };
 }

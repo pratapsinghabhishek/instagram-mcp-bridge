@@ -41,7 +41,7 @@ export function hashEquals(a, b) {
  */
 export function scrub(text) {
   let out = String(text ?? "");
-  out = out.replace(/((?:access_token|fb_exchange_token|code|client_secret|delivery_token|upload_ticket|delete_token|ticket)[\"'=: ]+)([^"'\s&,}]+)/gi, "$1[REDACTED]");
+  out = out.replace(/((?:access_token|refresh_token|fb_exchange_token|code|code_verifier|client_secret|relay_secret|delivery_token|upload_ticket|delete_token|ticket)[\"'=: ]+)([^"'\s&,}]+)/gi, "$1[REDACTED]");
   out = out.replace(/(Authorization:\s*Bearer\s+)\S+/gi, "$1[REDACTED]");
   out = out.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]");
   return out;
@@ -78,12 +78,24 @@ export function securityHeaders() {
 export class RateLimiter {
   constructor() {
     this.buckets = new Map(); // key -> { tokens, lastMs }
+    this.lastPruneMs = 0;
   }
 
   allow(key, capacity, refillPerSecond) {
     const now = Date.now();
     let b = this.buckets.get(key);
     if (!b) {
+      // Bound memory under IP/key churn: past the cap, prune idle
+      // buckets (at most once a minute so the scan itself cannot be
+      // turned into a CPU amplifier) and refuse NEW keys while full.
+      // Existing keys keep working; a refused new key gets a 429.
+      if (this.buckets.size >= 20_000) {
+        if (now - this.lastPruneMs > 60_000) {
+          this.lastPruneMs = now;
+          this.prune();
+        }
+        if (this.buckets.size >= 20_000) return false;
+      }
       b = { tokens: capacity, lastMs: now };
       this.buckets.set(key, b);
     }

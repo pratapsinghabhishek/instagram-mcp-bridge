@@ -5,13 +5,14 @@
  */
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bridgeDir } from "./config.js";
+import { configDir, ensureParentDir } from "./config.js";
 
 export function envPath(): string {
-  return join(bridgeDir(), ".env");
+  return join(configDir(), ".env");
 }
 
 export function upsertEnvFile(path: string, values: Record<string, string>): void {
+  ensureParentDir(path);
   let lines: string[] = [];
   if (existsSync(path)) lines = readFileSync(path, "utf8").split("\n");
   const out: string[] = [];

@@ -48,3 +48,12 @@ test("RateLimiter allows up to capacity, then blocks, then refills", () => {
   assert.equal(rl.allow("k", 2, 10), false); // exhausted
   assert.equal(rl.allow("other-key", 2, 10), true); // per-key buckets
 });
+
+test("RateLimiter bounds memory under key churn", () => {
+  const rl = new RateLimiter();
+  for (let i = 0; i < 20_000; i++) assert.equal(rl.allow(`k${i}`, 1, 0), true);
+  // Full of fresh buckets: a brand-new key is refused instead of
+  // growing the map without bound; existing keys still work.
+  assert.equal(rl.allow("brand-new", 1, 0), false);
+  assert.equal(rl.buckets.size, 20_000);
+});

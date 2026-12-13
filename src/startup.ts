@@ -8,195 +8,338 @@
  * returns an ask-for-confirmation payload and changes NOTHING. Only
  * when the user has said Yes (the AI re-calls with `confirm: true`)
  * does `applyStartupMode()` run. That mirrors the uninstall flow:
- * the AI can ask, only the human can approve.
+ * the AI can ask, only the human can approve. (The dashboard toggle
+ * is the human clicking directly, so it confirms in the page.)
  *
  * What a switch does (instant, no reinstall):
  *   auto_start — writes `startup_mode: "auto_start"` to config.json
- *     and creates a USER-level auto-start entry for the tiny wake
- *     helper (5–10 MB RAM). The full bridge still only runs when
- *     woken, and still shuts itself off after 5 min idle.
+ *     (in the app-data settings folder, see src/config.ts) and
+ *     creates USER-level auto-start entries:
+ *       1. the tiny wake helper (`--wake`, 5–10 MB RAM), and
+ *       2. IF web-AI access is enabled, the headless relay
+ *          (`--relay`), so web AIs can reach this PC after a reboot
+ *          without the user opening the dashboard first.
+ *     The relay exits 0 immediately when web access is off, and no
+ *     entry force-restarts on a clean exit (macOS KeepAlive uses
+ *     SuccessfulExit=false; Windows Run / Linux autostart never
+ *     respawn), so a stale relay entry can never respawn-loop.
+ *     Enabling/disabling web access re-syncs the entries via
+ *     `syncAutostartEntries()` when auto-start is on.
  *   on_demand  — writes `startup_mode: "on_demand"` and removes
- *     that entry. Nothing runs at login any more.
+ *     both entries. Nothing runs at login any more.
  *
  * Per-OS entries (all user-level, NO admin / sudo needed):
- *   Windows — HKCU Run value `InstagramMCPBridge` (current-user
- *     hive only; `reg.exe add/delete`, no admin) pointing at the
- *     wake helper. Matches what INSTALL.md's installer writes and
- *     what uninstall.ts removes.
- *   macOS   — LaunchAgent plist
- *     ~/Library/LaunchAgents/com.instagram-mcp-bridge.plist
- *     (RunAtLoad, runs the wake helper at login).
- *   Linux   — autostart .desktop file
- *     ~/.config/autostart/instagram-mcp-bridge.desktop
- *     (plus removal of a systemd user unit if one exists, so the
- *     two mechanisms never fight).
+ *   Windows — HKCU Run values `InstagramMCPBridge` (wake) and
+ *     `InstagramMCPBridgeRelay` (relay), quoted so a program path
+ *     with spaces works. `reg.exe add/delete`, no admin.
+ *   macOS   — LaunchAgent plists
+ *     ~/Library/LaunchAgents/com.instagram-mcp-bridge.plist (wake)
+ *     and com.instagram-mcp-bridge.relay.plist (relay), RunAtLoad +
+ *     KeepAlive{SuccessfulExit:false} (restart only after a crash).
+ *   Linux   — autostart .desktop files
+ *     ~/.config/autostart/instagram-mcp-bridge.desktop (wake) and
+ *     instagram-mcp-bridge-relay.desktop (relay), Exec args quoted
+ *     per the Desktop Entry spec; systemd user units of the same
+ *     names are removed so mechanisms never fight.
  *
- * If the OS entry cannot be created/removed (missing reg.exe, a
+ * If an OS entry cannot be created/removed (missing reg.exe, a
  * locked file, a permission error), the mode is NOT saved and the
  * tool returns a clear error — it never pretends the switch worked
- * and never crashes the bridge. The caller can retry, or change the
- * entry by hand (the exact path/command is in the error details).
+ * and never crashes the bridge.
  */
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
-import { bridgeDir as configBridgeDir, isSingleExecutable } from "./config.js";
+import {
+  configDir, configJsonPath, ensureParentDir, installDir, isSingleExecutable,
+} from "./config.js";
 
 export type StartupMode = "auto_start" | "on_demand";
 export const STARTUP_MODES: StartupMode[] = ["auto_start", "on_demand"];
 export const DEFAULT_STARTUP_MODE: StartupMode = "on_demand";
 
-/** Folder the bridge is installed in — see src/config.ts (SEA-aware). */
+export const WIN_RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+export const WIN_WAKE_VALUE = "InstagramMCPBridge";
+export const WIN_RELAY_VALUE = "InstagramMCPBridgeRelay";
+export const MAC_WAKE_LABEL = "com.instagram-mcp-bridge";
+export const MAC_RELAY_LABEL = "com.instagram-mcp-bridge.relay";
+
+/** Settings folder — see src/config.ts. */
 export function bridgeDir(): string {
-  return configBridgeDir();
+  return configDir();
 }
 
-function configPath(): string {
-  return join(bridgeDir(), "config.json");
-}
-
-function readConfigJson(): Record<string, unknown> {
-  const p = configPath();
-  if (!existsSync(p)) return {};
+function readConfigJson(path: string = configJsonPath()): Record<string, unknown> {
+  if (!existsSync(path)) return {};
   try {
-    return JSON.parse(readFileSync(p, "utf-8")) as Record<string, unknown>;
+    return JSON.parse(readFileSync(path, "utf-8")) as Record<string, unknown>;
   } catch {
     return {};
   }
 }
 
 /** Current mode, read fresh from config.json every call. Default: on_demand. */
-export function getStartupMode(): StartupMode {
-  const raw = readConfigJson().startup_mode;
+export function getStartupMode(path: string = configJsonPath()): StartupMode {
+  const raw = readConfigJson(path).startup_mode;
   return raw === "auto_start" || raw === "on_demand" ? raw : DEFAULT_STARTUP_MODE;
 }
 
+/** Is web-AI access enabled in config.json (`relay.enabled`)? Fresh read. */
+export function isWebAccessEnabled(path: string = configJsonPath()): boolean {
+  const relay = readConfigJson(path).relay;
+  return Boolean(relay && typeof relay === "object" && (relay as Record<string, unknown>).enabled === true);
+}
+
 /** Persist the mode, keeping every other key in config.json untouched. */
-export function saveStartupMode(mode: StartupMode): void {
-  const cfg = readConfigJson();
+export function saveStartupMode(mode: StartupMode, path: string = configJsonPath()): void {
+  const p = path;
+  const cfg = readConfigJson(p);
   cfg.startup_mode = mode;
-  writeFileSync(configPath(), JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  ensureParentDir(p);
+  writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
 }
 
-function quote(p: string): string {
-  return p.includes(" ") ? `"${p}"` : p;
-}
-
-export interface AutostartAction {
-  /** Human-readable description of what will happen. */
-  description: string;
-  /** Files to create (path + contents). Empty when removing. */
-  createFiles: { path: string; content: string }[];
-  /** Paths to delete. */
-  removeFiles: string[];
-  /** Commands to run, each as argv (never through a shell). */
-  runCommands: { file: string; args: string[]; description: string }[];
+/** Windows Run-value command: every argument double-quoted (spaces safe). */
+export function windowsCommand(argv: string[]): string {
+  return argv.map((a) => `"${a.replace(/"/g, '\\"')}"`).join(" ");
 }
 
 /**
- * Pure plan builder — no filesystem or OS calls, so the Windows /
- * macOS plans can be unit-checked on any machine. `platform` and
- * `home` default to the real ones; tests pass "win32"/"darwin".
+ * Desktop Entry Exec quoting: arguments containing spaces or reserved
+ * characters are double-quoted, with " $ ` \ escaped inside the quotes.
  */
-export function getAutostartPlan(
-  mode: StartupMode,
-  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string; execPath?: string; sea?: boolean } = {},
-): AutostartAction {
+export function desktopExec(argv: string[]): string {
+  return argv
+    .map((a) => (/[\s"$`\\]/.test(a) ? `"${a.replace(/(["$`\\])/g, "\\$1")}"` : a))
+    .join(" ");
+}
+
+function xmlEscape(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function launchAgentPlist(label: string, argv: string[]): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>Label</key>
+\t<string>${xmlEscape(label)}</string>
+\t<key>ProgramArguments</key>
+\t<array>
+${argv.map((a) => `\t\t<string>${xmlEscape(a)}</string>`).join("\n")}
+\t</array>
+\t<key>RunAtLoad</key>
+\t<true/>
+\t<key>KeepAlive</key>
+\t<dict>
+\t\t<key>SuccessfulExit</key>
+\t\t<false/>
+\t</dict>
+\t<key>ThrottleInterval</key>
+\t<integer>10</integer>
+</dict>
+</plist>
+`;
+}
+
+export interface AutostartOptions {
+  platform?: NodeJS.Platform;
+  home?: string;
+  /** Install folder (wake-helper.js / dist lookup). Legacy name: dir. */
+  dir?: string;
+  installDir?: string;
+  nodePath?: string;
+  execPath?: string;
+  sea?: boolean;
+  /** Include the --relay entry. Default: read relay.enabled from config. */
+  webAccessEnabled?: boolean;
+  /** config.json path seam (tests). Default: settings folder. */
+  configPath?: string;
+}
+
+export interface AutostartAction {
+  description: string;
+  createFiles: { path: string; content: string }[];
+  removeFiles: string[];
+  runCommands: { file: string; args: string[]; description: string }[];
+  /** Whether this plan includes the relay entry. */
+  includesRelay: boolean;
+}
+
+/**
+ * Pure plan builder — no OS calls, so the Windows / macOS plans can
+ * be unit-checked on any machine. `platform` and `home` default to
+ * the real ones; tests pass "win32"/"darwin" and a fake home.
+ */
+export function getAutostartPlan(mode: StartupMode, opts: AutostartOptions = {}): AutostartAction {
   const platform = opts.platform ?? process.platform;
   const home = opts.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
-  const dir = opts.dir ?? bridgeDir();
+  const dir = opts.installDir ?? opts.dir ?? installDir();
   const nodePath = opts.nodePath ?? process.execPath;
-  // Download users have only the single-file binary: the wake helper
-  // is a mode of that binary (`<binary> --wake`). Source installs use
-  // wake-helper.js when present, else the built bridge's --wake mode.
-  const sea = opts.sea ?? isSingleExecutable();
+  const web = opts.webAccessEnabled ?? isWebAccessEnabled(opts.configPath);
+  // Download users have only the single-file binary: wake and relay
+  // are modes of that binary. Source installs use wake-helper.js when
+  // present for wake, and the built bridge for both modes otherwise.
+  const sea = opts.sea ?? isSingleExecutable(opts.execPath);
+  const exe = opts.execPath ?? process.execPath;
   const wakeArgv: string[] = sea
-    ? [opts.execPath ?? process.execPath, "--wake"]
+    ? [exe, "--wake"]
     : existsSync(join(dir, "wake-helper.js"))
       ? [nodePath, join(dir, "wake-helper.js")]
       : [nodePath, join(dir, "dist", "index.js"), "--wake"];
-  const wakeCommand = wakeArgv.map((a) => `"${a}"`).join(" ");
+  const relayArgv: string[] = sea ? [exe, "--relay"] : [nodePath, join(dir, "dist", "index.js"), "--relay"];
+  const includesRelay = mode === "auto_start" && web;
+
+  const regAdd = (value: string, argv: string[]) => ({
+    file: "reg",
+    args: ["add", WIN_RUN_KEY, "/v", value, "/t", "REG_SZ", "/d", windowsCommand(argv), "/f"],
+    description: `reg add HKCU Run value ${value} (user hive, no admin)`,
+  });
+  const regDelete = (value: string) => ({
+    file: "reg",
+    args: ["delete", WIN_RUN_KEY, "/v", value, "/f"],
+    description: `reg delete HKCU Run value ${value} (user hive, no admin)`,
+  });
+  const macWake = join(home, "Library", "LaunchAgents", `${MAC_WAKE_LABEL}.plist`);
+  const macRelay = join(home, "Library", "LaunchAgents", `${MAC_RELAY_LABEL}.plist`);
+  const linWake = join(home, ".config", "autostart", "instagram-mcp-bridge.desktop");
+  const linRelay = join(home, ".config", "autostart", "instagram-mcp-bridge-relay.desktop");
+  const linUnits = [
+    join(home, ".config", "systemd", "user", "instagram-mcp-bridge.service"),
+    join(home, ".config", "systemd", "user", "instagram-mcp-bridge-relay.service"),
+  ];
 
   if (mode === "on_demand") {
     if (platform === "win32") {
       return {
-        description: "Remove the Windows auto-start entry (HKCU Run value) for the wake helper.",
-        createFiles: [],
-        removeFiles: [],
-        runCommands: [
-          {
-            file: "reg",
-            args: ["delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "InstagramMCPBridge", "/f"],
-            description: "reg delete HKCU Run value InstagramMCPBridge (user hive, no admin)",
-          },
-        ],
+        description: "Remove the Windows auto-start entries (HKCU Run values) for the wake helper and the web relay.",
+        createFiles: [], removeFiles: [],
+        runCommands: [regDelete(WIN_WAKE_VALUE), regDelete(WIN_RELAY_VALUE)],
+        includesRelay: false,
       };
     }
     if (platform === "darwin") {
       return {
-        description: "Remove the macOS LaunchAgent plist for the wake helper.",
-        createFiles: [],
-        removeFiles: [join(home, "Library", "LaunchAgents", "com.instagram-mcp-bridge.plist")],
-        runCommands: [],
+        description: "Remove the macOS LaunchAgent plists for the wake helper and the web relay.",
+        createFiles: [], removeFiles: [macWake, macRelay], runCommands: [], includesRelay: false,
       };
     }
     return {
-      description: "Remove the Linux autostart entry (and any systemd user unit) for the wake helper.",
-      createFiles: [],
-      removeFiles: [
-        join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"),
-        join(home, ".config", "systemd", "user", "instagram-mcp-bridge.service"),
-      ],
-      runCommands: [],
+      description: "Remove the Linux autostart entries (and any systemd user units) for the wake helper and the web relay.",
+      createFiles: [], removeFiles: [linWake, linRelay, ...linUnits], runCommands: [], includesRelay: false,
     };
   }
 
   // auto_start
   if (platform === "win32") {
     return {
-      description: "Create a Windows auto-start entry (HKCU Run value, user hive, no admin) for the wake helper.",
-      createFiles: [],
-      removeFiles: [],
-      runCommands: [
-        {
-          file: "reg",
-          args: [
-            "add",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            "/v",
-            "InstagramMCPBridge",
-            "/t",
-            "REG_SZ",
-            "/d",
-            wakeCommand,
-            "/f",
-          ],
-          description: "reg add HKCU Run value InstagramMCPBridge (user hive, no admin)",
-        },
-      ],
+      description: includesRelay
+        ? "Create Windows auto-start entries (HKCU Run values, user hive, no admin) for the wake helper and the web relay."
+        : "Create a Windows auto-start entry (HKCU Run value, user hive, no admin) for the wake helper, and remove any stale web-relay entry.",
+      createFiles: [], removeFiles: [],
+      runCommands: includesRelay
+        ? [regAdd(WIN_WAKE_VALUE, wakeArgv), regAdd(WIN_RELAY_VALUE, relayArgv)]
+        : [regAdd(WIN_WAKE_VALUE, wakeArgv), regDelete(WIN_RELAY_VALUE)],
+      includesRelay,
     };
   }
   if (platform === "darwin") {
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.instagram-mcp-bridge</string>\n\t<key>ProgramArguments</key>\n\t<array>\n${wakeArgv.map((a) => `\t\t<string>${a.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`).join("\n")}\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n`;
     return {
-      description: "Create a macOS LaunchAgent plist so the wake helper starts at login.",
-      createFiles: [{ path: join(home, "Library", "LaunchAgents", "com.instagram-mcp-bridge.plist"), content: plist }],
-      removeFiles: [],
+      description: includesRelay
+        ? "Create macOS LaunchAgent plists so the wake helper and the web relay start at login."
+        : "Create a macOS LaunchAgent plist so the wake helper starts at login, and remove any stale web-relay plist.",
+      createFiles: [
+        { path: macWake, content: launchAgentPlist(MAC_WAKE_LABEL, wakeArgv) },
+        ...(includesRelay ? [{ path: macRelay, content: launchAgentPlist(MAC_RELAY_LABEL, relayArgv) }] : []),
+      ],
+      removeFiles: includesRelay ? [] : [macRelay],
       runCommands: [],
+      includesRelay,
     };
   }
-  const desktop = `[Desktop Entry]\nType=Application\nName=Instagram MCP Bridge (wake helper)\nComment=Starts the tiny wake listener so your AI can wake the Instagram bridge when you need to post. Uses about 5-10 MB RAM.\nExec=${wakeArgv.map(quote).join(" ")}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
+  const desktop = (name: string, comment: string, argv: string[]) =>
+    `[Desktop Entry]\nType=Application\nName=${name}\nComment=${comment}\nExec=${desktopExec(argv)}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
   return {
-    description: "Create a Linux autostart .desktop file so the wake helper starts at login.",
-    createFiles: [{ path: join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"), content: desktop }],
-    removeFiles: [],
+    description: includesRelay
+      ? "Create Linux autostart .desktop files so the wake helper and the web relay start at login."
+      : "Create a Linux autostart .desktop file so the wake helper starts at login, and remove any stale web-relay entry.",
+    createFiles: [
+      {
+        path: linWake,
+        content: desktop(
+          "Instagram MCP Bridge (wake helper)",
+          "Starts the tiny wake listener so your AI can wake the Instagram bridge when you need to post. Uses about 5-10 MB RAM.",
+          wakeArgv,
+        ),
+      },
+      ...(includesRelay
+        ? [{
+            path: linRelay,
+            content: desktop(
+              "Instagram MCP Bridge (web relay)",
+              "Keeps web-AI access connected so Claude.ai / ChatGPT / Gemini can reach the bridge on this PC.",
+              relayArgv,
+            ),
+          }]
+        : []),
+    ],
+    removeFiles: includesRelay ? linUnits : [linRelay, ...linUnits],
     runCommands: [],
+    includesRelay,
   };
+}
+
+export interface AutostartStatus {
+  mode: StartupMode;
+  webAccessEnabled: boolean;
+  /** Entry present? null = cannot tell on this platform/machine. */
+  wakeEntry: boolean | null;
+  relayEntry: boolean | null;
+  /** Plain-English summary for the dashboard / status screen. */
+  summary: string;
+}
+
+/** What auto-start actually looks like right now (config + OS entries). */
+export function getAutostartStatus(opts: AutostartOptions = {}): AutostartStatus {
+  const platform = opts.platform ?? process.platform;
+  const home = opts.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
+  const mode = getStartupMode(opts.configPath);
+  const web = opts.webAccessEnabled ?? isWebAccessEnabled(opts.configPath);
+  let wakeEntry: boolean | null = null;
+  let relayEntry: boolean | null = null;
+  if (platform === "darwin") {
+    wakeEntry = existsSync(join(home, "Library", "LaunchAgents", `${MAC_WAKE_LABEL}.plist`));
+    relayEntry = existsSync(join(home, "Library", "LaunchAgents", `${MAC_RELAY_LABEL}.plist`));
+  } else if (platform === "linux") {
+    wakeEntry = existsSync(join(home, ".config", "autostart", "instagram-mcp-bridge.desktop"));
+    relayEntry = existsSync(join(home, ".config", "autostart", "instagram-mcp-bridge-relay.desktop"));
+  } else if (platform === "win32") {
+    const query = (value: string): boolean | null => {
+      try {
+        execFileSync("reg", ["query", WIN_RUN_KEY, "/v", value], { timeout: 10_000, windowsHide: true });
+        return true;
+      } catch (e) {
+        // reg query exits 1 when the value is absent; ENOENT (no reg.exe,
+        // e.g. unit tests on Linux) means "cannot tell".
+        return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? null : false;
+      }
+    };
+    wakeEntry = query(WIN_WAKE_VALUE);
+    relayEntry = query(WIN_RELAY_VALUE);
+  }
+  const summary =
+    mode !== "auto_start"
+      ? "Off — nothing runs at login."
+      : web
+        ? "On — the wake helper and the web relay start at login, so local and web AIs can post whenever this PC is on."
+        : "On — the wake helper starts at login. Turn on Web AI access and the web relay will start at login too.";
+  return { mode, webAccessEnabled: web, wakeEntry, relayEntry, summary };
 }
 
 function runCommand(file: string, args: string[]): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 15_000 }, (err) => {
+    execFile(file, args, { timeout: 15_000, windowsHide: true }, (err) => {
       if (!err) return resolve({ ok: true });
       // reg delete returns exit code 1 when the value does not exist —
       // that means "already off", not a failure.
@@ -212,6 +355,7 @@ export interface ApplyResult {
   mode: StartupMode;
   platform: NodeJS.Platform;
   plan: string;
+  includesRelay: boolean;
   created: string[];
   removed: string[];
   commandsRun: string[];
@@ -220,20 +364,27 @@ export interface ApplyResult {
 }
 
 /**
- * Apply a mode: create/remove the OS auto-start entry, then persist
+ * Apply a mode: create/remove the OS auto-start entries, then persist
  * the mode to config.json. If the OS step fails, the mode is NOT
  * saved and ok:false is returned — the bridge never pretends a
- * switch worked. Never throws for an OS failure.
+ * switch worked. Never throws for an OS failure. Safe to re-apply
+ * the current mode (that is how entries are re-synced after web
+ * access is enabled/disabled, or after the program file moves).
  */
 export async function applyStartupMode(
   mode: StartupMode,
-  opts: { platform?: NodeJS.Platform; home?: string; dir?: string; nodePath?: string; execPath?: string; sea?: boolean } = {},
+  opts: AutostartOptions = {},
 ): Promise<ApplyResult> {
   const platform = opts.platform ?? process.platform;
   const plan = getAutostartPlan(mode, opts);
   const created: string[] = [];
   const removed: string[] = [];
   const commandsRun: string[] = [];
+  const fail = (error: string): ApplyResult => ({
+    ok: false, applied: false, mode: getStartupMode(opts.configPath), platform,
+    plan: plan.description, includesRelay: plan.includesRelay,
+    created, removed, commandsRun, error,
+  });
 
   try {
     for (const f of plan.createFiles) {
@@ -251,44 +402,47 @@ export async function applyStartupMode(
       const r = await runCommand(c.file, c.args);
       commandsRun.push(c.description);
       if (!r.ok) {
-        return {
-          ok: false,
-          applied: false,
-          mode: getStartupMode(),
-          platform,
-          plan: plan.description,
-          created,
-          removed,
-          commandsRun,
-          error:
-            `Could not ${mode === "auto_start" ? "enable" : "disable"} auto-start on ${platform}: ${r.error}. ` +
-            `The startup mode was NOT changed (still ${getStartupMode()}). ` +
-            `You can do it by hand: ${c.description}. No reinstall is needed — just fix the entry and try again.`,
-        };
+        return fail(
+          `Could not ${mode === "auto_start" ? "enable" : "disable"} auto-start on ${platform}: ${r.error}. ` +
+          `The startup mode was NOT changed (still ${getStartupMode(opts.configPath)}). ` +
+          `You can do it by hand: ${c.description}. No reinstall is needed — just fix the entry and try again.`,
+        );
       }
     }
   } catch (e) {
-    return {
-      ok: false,
-      applied: false,
-      mode: getStartupMode(),
-      platform,
-      plan: plan.description,
-      created,
-      removed,
-      commandsRun,
-      error: `Could not ${mode === "auto_start" ? "enable" : "disable"} auto-start on ${platform}: ${e instanceof Error ? e.message : String(e)}. The startup mode was NOT changed (still ${getStartupMode()}).`,
-    };
+    return fail(
+      `Could not ${mode === "auto_start" ? "enable" : "disable"} auto-start on ${platform}: ` +
+      `${e instanceof Error ? e.message : String(e)}. The startup mode was NOT changed (still ${getStartupMode(opts.configPath)}).`,
+    );
   }
 
-  saveStartupMode(mode);
+  saveStartupMode(mode, opts.configPath);
   const note =
     platform === "darwin" && mode === "auto_start"
-      ? "Takes effect at next login (or run: launchctl load ~/Library/LaunchAgents/com.instagram-mcp-bridge.plist)."
+      ? `Takes effect at next login (or run: launchctl load ~/Library/LaunchAgents/${MAC_WAKE_LABEL}.plist` +
+        `${plan.includesRelay ? ` and launchctl load ~/Library/LaunchAgents/${MAC_RELAY_LABEL}.plist` : ""}).`
       : platform === "darwin"
-        ? "Takes effect at next login; the wake helper stops being started at login from now on."
-        : undefined;
-  return { ok: true, applied: true, mode, platform, plan: plan.description, created, removed, commandsRun, note };
+        ? "Takes effect at next login; the wake helper and web relay stop being started at login from now on."
+        : mode === "auto_start"
+          ? plan.includesRelay
+            ? "From the next login, the wake helper and the web relay start automatically."
+            : "From the next login, the wake helper starts automatically."
+          : "Nothing will start at login from now on.";
+  return {
+    ok: true, applied: true, mode, platform, plan: plan.description,
+    includesRelay: plan.includesRelay, created, removed, commandsRun, note,
+  };
+}
+
+/**
+ * Re-sync OS entries with the saved mode + current web-access flag.
+ * Called after web access is enabled/disabled so the relay entry
+ * appears/disappears without the user touching the auto-start toggle.
+ * No-op (ok) when on-demand. Best-effort: returns the ApplyResult.
+ */
+export async function syncAutostartEntries(opts: AutostartOptions = {}): Promise<ApplyResult | null> {
+  if (getStartupMode(opts.configPath) !== "auto_start") return null;
+  return applyStartupMode("auto_start", opts);
 }
 
 export interface StartupChangeRequest {
@@ -307,14 +461,16 @@ export interface StartupChangeRequest {
  * The two-step gate the MCP tool uses.
  * - confirm=false (or omitted): changes NOTHING, returns a prompt
  *   the AI must show the user for a Yes/No answer.
- * - confirm=true: applies the switch (OS entry + config.json).
- * - requested == current + confirm=true: no-op success, nothing written.
+ * - confirm=true: applies the switch (OS entries + config.json).
+ *   Re-applying the current mode re-syncs the entries (e.g. after
+ *   the program file moved to a new folder) instead of no-oping.
  */
 export async function requestStartupModeChange(
   mode: StartupMode,
   confirm: boolean,
 ): Promise<StartupChangeRequest> {
   const current = getStartupMode();
+  const web = isWebAccessEnabled();
   if (!confirm) {
     return {
       ok: true,
@@ -324,19 +480,11 @@ export async function requestStartupModeChange(
       requested_mode: mode,
       instruction_for_ai:
         `Ask the user first, exactly: "Do you want to switch the Instagram MCP Bridge to ${mode === "auto_start" ? "auto-start" : "on-demand"}? ` +
-        `${mode === "auto_start" ? "A tiny wake helper (5–10 MB RAM) will start when your PC turns on, so your AI can wake the bridge when you need to post. It still turns itself off after 5 minutes idle." : "Nothing will run when your PC turns on. You start the bridge yourself (double-click / On button) when you want to post."} ` +
+        `${mode === "auto_start"
+          ? `A tiny wake helper (5–10 MB RAM) will start when your PC turns on, so your AI can wake the bridge when you need to post.${web ? " Because Web AI access is on, the web relay will also start at login, so web AIs stay connected after a reboot." : ""} It still turns itself off after 5 minutes idle.`
+          : "Nothing will run when your PC turns on — no wake helper and no web relay. You start the bridge yourself (double-click / On button) when you want to post, and web AIs cannot reach this PC until you do."} ` +
         `Current mode is ${current}." Only if the user says Yes, call set_startup_mode again with the same mode and confirm=true. ` +
         `If the user says No, do nothing and tell them the mode stays ${current}. Never call with confirm=true without that Yes.`,
-    };
-  }
-  if (mode === current) {
-    return {
-      ok: true,
-      switched: false,
-      needs_confirmation: false,
-      current_mode: current,
-      requested_mode: mode,
-      already_in_mode: true,
     };
   }
   const applied = await applyStartupMode(mode);
@@ -353,10 +501,11 @@ export async function requestStartupModeChange(
   }
   return {
     ok: true,
-    switched: true,
+    switched: mode !== current,
     needs_confirmation: false,
     current_mode: current,
     requested_mode: mode,
+    already_in_mode: mode === current,
     autostart: applied,
   };
 }

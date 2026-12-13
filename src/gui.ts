@@ -23,9 +23,10 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, rmSync } from "node:fs";
 import { extname, join } from "node:path";
-import { bridgeDir, config, isSingleExecutable } from "./config.js";
+import { configDir, config, isSingleExecutable } from "./config.js";
 import { listAccountsPublic } from "./accounts.js";
-import { getStartupMode, requestStartupModeChange, type StartupMode } from "./startup.js";
+import { getStartupMode, getAutostartStatus, requestStartupModeChange, syncAutostartEntries, type StartupMode } from "./startup.js";
+import { ffprobeAvailable } from "./validate.js";
 import {
   completeSetup, completeOAuthSetup, startOAuthListener, buildFacebookOAuthUrl,
   newOAuthState, OAUTH_REDIRECT_URI, SETUP_PERMISSIONS,
@@ -39,6 +40,7 @@ import {
   type AiClientsOptions, type BridgeCommand,
 } from "./ai-clients.js";
 import { startConnect, type ConnectOptions } from "./connect.js";
+import { getSharedRelay, RelayClient, type RelayOptions } from "./relay.js";
 
 export const GUI_VERSION = "1.1.0-test";
 const JSON_CAP = 1024 * 1024;
@@ -65,6 +67,9 @@ export interface GuiOptions {
   connectFn?: typeof startConnect;
   /** One-click connect wait limit (default 10 minutes). */
   connectTimeoutMs?: number;
+  /** Web-AI relay seams (tests: stubbed backend fetch / temp config). */
+  relayOpts?: RelayOptions;
+  relayClient?: RelayClient;
 }
 
 export interface GuiHandle {
@@ -103,7 +108,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
   const log = opts.log ?? ((m: string) => console.log(m));
   const token = randomBytes(24).toString("hex");
   const idleMs = opts.idleMs ?? 15 * 60_000;
-  const uploadDir = opts.uploadDir ?? join(bridgeDir(), ".gui-uploads");
+  const uploadDir = opts.uploadDir ?? join(configDir(), ".gui-uploads");
   const uploads = new Map<string, { path: string; name: string }>();
   let idleTimer: NodeJS.Timeout | undefined;
   let closed = false;
@@ -134,6 +139,12 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
     if (s) { try { s.close(); s.closeAllConnections?.(); } catch { /* already closed */ } }
   }
 
+  // Web-AI relay: shared process-wide client in production (single
+  // poll loop even if the GUI is reopened); tests inject their own.
+  // The relay secret never reaches the browser — routes below only
+  // expose status, the public Server URL, approvals and clients.
+  const relay = opts.relayClient ?? (opts.relayOpts ? new RelayClient(opts.relayOpts) : getSharedRelay());
+
   const server = createServer((req, res) => {
     void handle(req, res).catch((e: unknown) => {
       if (!res.headersSent) sendJson(res, 500, { ok: false, error: e instanceof Error ? e.message : String(e) });
@@ -155,6 +166,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
     clearTimeout(idleTimer);
     if (oauthPending) { void oauthPending.listener.close(); oauthPending = null; }
     stopConnectListener(); connectPending = null;
+    relay.stop();
     for (const u of uploads.values()) { try { rmSync(u.path, { force: true }); } catch { /* best effort */ } }
     uploads.clear();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -218,6 +230,8 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       return sendJson(res, 200, {
         ok: true, version: GUI_VERSION, dryRun: config.dryRun,
         accounts: listAccountsPublic(), startupMode: getStartupMode(),
+        autostart: getAutostartStatus(), settingsFolder: configDir(),
+        ffprobe: ffprobeAvailable(),
         mcpConfig: mcpConfigJson(), aiPrompt: AI_PROMPT,
         permissions: SETUP_PERMISSIONS, oauthRedirectUri: OAUTH_REDIRECT_URI,
       });
@@ -244,7 +258,74 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       if (mode !== "auto_start" && mode !== "on_demand") return sendJson(res, 400, { ok: false, error: "Unknown mode." });
       if (body.confirm !== true) return sendJson(res, 400, { ok: false, needs_confirmation: true, error: "Please confirm the switch first." });
       const r = await requestStartupModeChange(mode, true);
-      return sendJson(res, r.ok ? 200 : 400, { ...r, startupMode: getStartupMode() });
+      return sendJson(res, r.ok ? 200 : 400, { ...r, startupMode: getStartupMode(), autostart: getAutostartStatus() });
+    }
+
+    // --- Web AI relay (all session-token authenticated, like every
+    // /api route above; the relay secret is never sent to the browser) ---
+    if (req.method === "GET" && url.pathname === "/api/relay/status") {
+      const st = relay.status();
+      let clients: unknown[] = [];
+      let clientsError: string | null = null;
+      if (st.enabled) {
+        try { clients = await relay.listClients(); }
+        catch { clientsError = "Could not load connected web AIs right now — the relay will keep retrying."; }
+      }
+      return sendJson(res, 200, { ok: true, ...st, clients, clientsError });
+    }
+    if (req.method === "POST" && url.pathname === "/api/relay/enable") {
+      await readJson(req).catch(() => ({}));
+      try {
+        const st = await relay.enable();
+        // If auto-start is on, add the relay login entry now so a
+        // reboot does not silently disconnect web AIs.
+        const sync = await syncAutostartEntries().catch(() => null);
+        return sendJson(res, 200, {
+          ok: true, ...st, autostart: getAutostartStatus(),
+          ...(sync && !sync.ok ? { warning: `Web access is on, but the auto-start entry could not be updated: ${sync.error}` } : {}),
+          ...(getStartupMode() !== "auto_start"
+            ? { autostartHint: "Auto-start is off, so web AIs can only reach this PC while the bridge is running. Turn Auto-start at login ON in Status above to stay connected after a reboot." }
+            : {}),
+        });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/relay/disable") {
+      await readJson(req).catch(() => ({}));
+      try {
+        const st = await relay.disable();
+        // Remove the relay login entry; the wake helper stays.
+        const sync = await syncAutostartEntries().catch(() => null);
+        return sendJson(res, 200, {
+          ok: true, ...st, autostart: getAutostartStatus(),
+          ...(sync && !sync.ok ? { warning: `${st.warning ? st.warning + " " : ""}The auto-start entry could not be updated: ${sync.error}` } : {}),
+        });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/relay/approval") {
+      const body = await readJson(req);
+      const decision = body.decision === "approve" ? "approve" : body.decision === "deny" ? "deny" : null;
+      if (!decision || !body.id) return sendJson(res, 400, { ok: false, error: "Please choose Approve or Deny." });
+      try {
+        await relay.decideApproval(String(body.id), decision);
+        return sendJson(res, 200, { ok: true, ...relay.status() });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/api/relay/clients/revoke") {
+      const body = await readJson(req);
+      const clientId = String(body.client_record_id ?? body.id ?? "");
+      if (!clientId) return sendJson(res, 400, { ok: false, error: "No web AI selected." });
+      try {
+        await relay.revokeClient(clientId);
+        return sendJson(res, 200, { ok: true, clients: await relay.listClients(true).catch(() => []) });
+      } catch (e) {
+        return sendJson(res, 400, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/connect/start") {
@@ -461,9 +542,18 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       const body = await readJson(req);
       const ut = String(body.token ?? "");
       if (!consumeUninstallToken(ut)) return sendJson(res, 400, { ok: false, error: "This uninstall link is invalid, expired, or already used." });
+      // Best-effort server-side revocation before local files go.
+      let relayDisable: "disabled" | "failed" | "not_enabled" = "not_enabled";
+      if (relay.status().enabled) {
+        try {
+          const d = await relay.disable();
+          relayDisable = d.warning ? "failed" : "disabled";
+        } catch { relayDisable = "failed"; }
+      }
       const r = performUninstall({
         deleteToken: body.deleteToken !== false,
         feedbackText: body.feedback ? String(body.feedback).slice(0, 2000) : undefined,
+        relayDisable,
       });
       sendJson(res, 200, r);
       setTimeout(() => { void close().then(() => { if (opts.exitOnIdle) process.exit(0); }); }, 500).unref?.();
@@ -479,6 +569,9 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       const port = typeof addr === "object" && addr ? addr.port : 0;
       const url = `http://127.0.0.1:${port}/?t=${token}`;
       armIdle();
+      // If web access was left on, resume polling while the dashboard
+      // is open (headless --relay covers the rest of the time).
+      relay.startIfEnabled();
       log(`Instagram Posting MCP Bridge dashboard: ${url}`);
       log("Keep this window open while you use the dashboard. It closes itself after 15 minutes idle.");
       if (opts.openBrowser !== false) tryOpenBrowser(url);
@@ -551,7 +644,8 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 <section class="card"><h2>Status</h2><p class="sub" id="statusSub">Loading…</p><div id="accounts"></div>
 <div class="row" style="margin-top:14px"><span>Auto-start at login:</span>
 <button class="ghost" id="startupBtn" onclick="toggleStartup()">…</button>
-<span class="hint">On = a small helper starts at login, so your AI can post at any time.</span></div></section>
+<span class="hint" id="startupHint">On = a small helper starts at login, so your AI can post at any time.</span></div>
+<p class="hint" id="settingsFolder"></p></section>
 
 <section class="card" id="connectCard"><h2>Connect Instagram</h2>
 <p class="sub">One click: approve your Page and Instagram account on Facebook, and you are connected. No Meta App to create, no token to copy.</p>
@@ -609,12 +703,26 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 <div id="aiClientsMissing"></div></details>
 <div class="msg" id="aiMsg"></div>
 
-<h3 style="margin:22px 0 4px">Web AI <span class="pill off">Coming soon</span></h3>
-<p class="sub">ChatGPT, Claude.ai and Gemini in the browser connect from their own servers, so they need a secure web link to this PC. That is being built next — it is not available yet, and no button here will pretend otherwise. When it arrives, you will paste a Server URL here and approve with OAuth sign-in (ChatGPT and Claude both support this; exact plan limits will be verified live before launch). This PC will need to stay on while a web AI posts.</p>
-<div class="row">
-<span class="pill off">Claude.ai — coming soon</span>
-<span class="pill off">ChatGPT — coming soon</span>
-<span class="pill off">Gemini — coming soon</span></div>
+<h3 style="margin:22px 0 4px">Web AI</h3>
+<p class="sub">Use an AI in your browser — Claude.ai, ChatGPT or Gemini. Turn web access on, paste your personal Server URL into the web AI, then approve it here. After that one approval it stays connected: no need to reconnect Instagram, and your Instagram token never leaves this PC. Posting still asks for your approval in the chat first.</p>
+<div class="row"><button id="relayToggle" onclick="toggleRelay()">Enable web access</button>
+<span id="relayPill" class="pill off">Off</span><span class="hint" id="relayActivity"></span></div>
+<div class="msg" id="relayMsg"></div>
+<div id="relayOn" style="display:none">
+<label>Your Server URL <span class="hint">(paste this into the web AI — it is personal to you, do not share it publicly)</span></label>
+<div class="row"><input type="text" id="relayUrl" readonly value="" style="flex:1;margin:0">
+<button class="ghost" onclick="copyRelayUrl()">Copy</button><span class="msg ok" id="relayCopyMsg"></span></div>
+<p class="hint"><b>Please keep this computer on and the bridge running while a web AI posts.</b> If this PC is off or asleep, the web AI cannot reach Instagram. We recommend turning <b>Auto-start at login</b> ON (in Status above) so the bridge is ready whenever this PC is on.</p>
+<div id="relayApprovals"></div>
+<div class="step"><h3>Claude.ai <span class="pill">Most reliable</span></h3>
+<p>Claude.ai → <b>Settings → Connectors → Add custom connector</b> → paste the Server URL → come back here and click <b>Approve</b>. The free plan includes 1 custom connector, and posting works on it.</p></div>
+<div class="step"><h3>ChatGPT</h3>
+<p>ChatGPT → <b>Plugins / Connectors → Add custom MCP server</b> → paste the Server URL as the <b>Server URL</b> → choose <b>OAuth</b> → come back here and click <b>Approve</b>. Honest note: posting may require a paid ChatGPT plan, so test a read first — ask it to “list my Instagram posts” — before relying on it to post.</p></div>
+<div class="step"><h3>Gemini</h3>
+<p>Custom MCP in Gemini on the web is officially limited (US only, 18+, personal accounts, English), so on a normal Gemini account — including in India — the option will most likely <b>not</b> appear. If your Gemini does show a custom MCP / connected-apps option, paste the Server URL there and approve here. If it does not, use Claude.ai free above, or the copy-paste prompt card below — both work today.</p></div>
+<h3 style="margin:18px 0 4px">Connected web AIs</h3>
+<div id="relayClients"><p class="hint">None yet. Add the Server URL to a web AI and approve it here.</p></div>
+</div>
 
 <h3 style="margin:22px 0 4px">Any other AI</h3>
 <p class="sub">Using an AI that cannot connect directly (for example DeepSeek in the browser)? Copy this prompt to your AI, then paste its caption into the post form below — your AI prepares, the bridge publishes.</p>
@@ -633,14 +741,22 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 <h3 style="margin:0 0 6px">Post a reel</h3>
 <label>Account</label><select id="postAccount"></select>
 <label>Video file <span class="hint">(MP4/MOV, under 90 seconds, under 100 MB)</span></label>
-<input type="file" id="videoFile" accept="video/mp4,video/quicktime">
+<input type="file" id="videoFile" accept="video/mp4,video/quicktime,.mp4,.mov">
+<p class="hint" id="ffprobeHint"></p>
 <label>Cover image <span class="hint">(optional — if not provided, a frame from the video is used)</span></label>
-<input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp">
+<input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
 <label>Caption</label><textarea id="caption" rows="3" placeholder="Write your caption…"></textarea>
 <label>Hashtags <span class="hint">(separated by spaces)</span></label>
 <input type="text" id="hashtags" placeholder="#science #facts">
 <button onclick="askPost()">Post…</button>
 <div class="msg" id="postMsg"></div></section>
+
+<section class="card"><h2>Help — first launch, updates and safety</h2>
+<p class="sub">The program file is not yet code-signed, so your computer may warn you the first time you open a new copy. That warning is expected — follow these steps exactly:</p>
+<div class="step"><h3>Windows</h3><p>If SmartScreen says “Windows protected your PC”, first check that the file name matches the download and verify the SHA-256 checksum from the release page (PowerShell: <b>Get-FileHash</b>). Only if the checksum matches, click <b>More info → Run anyway</b>. <b>Never import a certificate</b> into your PC to silence this warning — we will never ask you to, and the checksum is the check that matters.</p></div>
+<div class="step"><h3>Mac</h3><p>If Gatekeeper says the file “cannot be opened because the developer cannot be verified”, first verify the SHA-256 checksum from the release page (Terminal: <b>shasum -a 256</b>). Only if it matches, <b>right-click (or Control-click) the file → Open → Open</b>, or use <b>System Settings → Privacy &amp; Security → Open Anyway</b>. <b>Never import a certificate</b> or disable Gatekeeper — we will never ask you to.</p></div>
+<p class="hint"><b>Updating:</b> download the new program file and put it anywhere — your Instagram connection, Web AI access and settings are kept in a per-user settings folder on this computer, not next to the program file, so you will not need to reconnect. If you move the program file, turn Auto-start off and on once (or re-add it in Connect your AI) so those entries point at the new location.</p>
+<p class="hint"><b>Video length check:</b> <span id="ffprobeHelp">checking…</span></p></section>
 
 <section class="card"><h2>Uninstall</h2>
 <p class="sub">Remove the bridge? Nothing is deleted until you confirm in two steps.</p>
@@ -655,19 +771,25 @@ let state=null, pickIndex=null, allowUpgradeFailure=false;
 async function api(path,body){const r=await fetch(path,{method:body===undefined?'GET':'POST',
 headers:{'Content-Type':'application/json','X-Gui-Token':T},body:body===undefined?undefined:JSON.stringify(body)});
 const j=await r.json().catch(()=>({ok:false,error:'Bad response'}));return{status:r.status,j};}
-function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 async function load(){const{ j}=await api('/api/status');state=j;
 document.getElementById('mcpConfig').textContent=j.mcpConfig||'';
 document.getElementById('aiPrompt').textContent=j.aiPrompt||'';
 loadAiClients();
+loadRelay();
 if(j.oauthRedirectUri)document.getElementById('redirectUri').value=j.oauthRedirectUri;
 const acc=j.accounts||[];
 document.getElementById('statusSub').innerHTML='Version '+esc(j.version)+' · '+(j.dryRun?'<span class="pill warn">dry-run</span>':'<span class="pill">live</span>');
 document.getElementById('accounts').innerHTML=acc.length?acc.map(a=>'<p><b>@'+esc(a.username)+'</b>'+(a.is_default?' <span class="pill">default</span>':'')+
-(a.token_expires_in_days===null?'':a.token_expires_soon?' <span class="pill warn">token expires in '+a.token_expires_in_days+' days — please run setup again</span>':' <span class="hint">token valid for ~'+a.token_expires_in_days+' more days</span>')+'</p>').join('')
+(a.token_expires_in_days===null?'':a.token_expires_soon?' <span class="pill warn">'+(a.token_expires_in_days<0?'⚠️ Instagram connection expired — posting will fail until you reconnect':'⚠️ Instagram connection expires in '+a.token_expires_in_days+' day(s) — reconnect now so posting does not stop')+'</span> <button onclick="reconnectIg()">Reconnect Instagram</button>':' <span class="hint">token valid for ~'+a.token_expires_in_days+' more days</span>')+'</p>').join('')
 :'<p>No Instagram account is connected yet. Click Connect Instagram below.</p>';
 document.getElementById('postAccount').innerHTML=acc.map(a=>'<option value="'+esc(a.id)+'">@'+esc(a.username)+(a.is_default?' (default)':'')+'</option>').join('');
-document.getElementById('startupBtn').textContent=j.startupMode==='auto_start'?'ON — turn off':'OFF — turn on';}
+document.getElementById('startupBtn').textContent=j.startupMode==='auto_start'?'ON — turn off':'OFF — turn on';
+if(j.autostart)document.getElementById('startupHint').textContent=j.autostart.summary;
+if(j.settingsFolder)document.getElementById('settingsFolder').textContent='Settings folder (kept across updates): '+j.settingsFolder;
+const ff=j.ffprobe?'ffprobe is installed, so video duration is checked locally before posting.':'ffprobe is not installed, so video duration cannot be checked locally. Posting still works — keep reels under 90 seconds, or install ffmpeg to enable the check.';
+document.getElementById('ffprobeHint').textContent=j.ffprobe?'':('⚠️ '+ff);
+document.getElementById('ffprobeHelp').textContent=ff;}
 function doneStep(n){document.getElementById('step'+n).classList.add('done');}
 let oneClickTimer=null;
 function oneClickReset(){clearInterval(oneClickTimer);
@@ -699,7 +821,7 @@ function cancelledMsg(){return 'Cancelled — nothing was saved. You can close t
 async function cancelOneClick(){await api('/api/connect/cancel',{});oneClickReset();
 const msg=document.getElementById('oneClickMsg');msg.className='msg';msg.innerHTML=cancelledMsg();}
 async function toggleStartup(){const mode=state.startupMode==='auto_start'?'on_demand':'auto_start';
-if(!confirm(mode==='auto_start'?'Turn on auto-start? A small helper will run at login.':'Turn off auto-start? Nothing will run at login.'))return;
+if(!confirm(mode==='auto_start'?'Turn on auto-start? A small helper will run at login, and if Web AI access is on, the web relay will start at login too.':'Turn off auto-start? Nothing will run at login — no wake helper and no web relay.'))return;
 const{j}=await api('/api/startup',{mode,confirm:true});if(!j.ok)alert(j.error||'Failed');load();}
 async function doSetup(){const msg=document.getElementById('setupMsg');const btn=document.getElementById('setupBtn');
 btn.disabled=true;msg.className='msg';msg.textContent='Checking with Meta (read-only)…';
@@ -793,9 +915,69 @@ const{j}=await api('/api/post-reel',{confirm:true,uploadId,coverUploadId,
 caption:document.getElementById('caption').value,hashtags:document.getElementById('hashtags').value,
 account:document.getElementById('postAccount').value||undefined});
 msg.className='msg '+(j.ok?'ok':'err');
-msg.textContent=j.ok?('✅ Published! Check it in the Instagram app.'+(j.cover_warning?' Note: '+j.cover_warning:'')):('❌ '+(j.error||'Publishing failed'));
+const warns=[j.cover_warning,...(j.warnings||[])].filter(Boolean);
+msg.textContent=j.ok?('✅ Published! Check it in the Instagram app.'+(warns.length?' Note: '+warns.join(' '):'')):('❌ '+(j.error||'Publishing failed')+((j.details&&j.details.warnings&&j.details.warnings.length)?' '+j.details.warnings.join(' '):''));
 }catch(e){msg.className='msg err';msg.textContent='❌ '+e.message;}}
 async function uninstall(){const{j}=await api('/api/uninstall-request',{});
 if(j.ok)location.href=j.url;else alert(j.error||'Failed');}
+let relayState=null;
+async function loadRelay(){try{const{j}=await api('/api/relay/status');if(!j.ok)return;relayState=j;renderRelay(j);}catch(e){}}
+function renderRelay(j){const pill=document.getElementById('relayPill');
+document.getElementById('relayToggle').textContent=j.enabled?'Disable web access':'Enable web access';
+document.getElementById('relayOn').style.display=j.enabled?'':'none';
+if(!j.enabled){pill.className='pill off';pill.textContent='Off';}
+else if(j.connected){pill.className='pill';pill.textContent='Connected';}
+else if(j.lastError){pill.className='pill warn';pill.textContent='Offline — retrying';}
+else{pill.className='pill warn';pill.textContent='Waiting…';}
+document.getElementById('relayActivity').textContent=j.enabled
+?(j.lastPollAt?'Last activity: '+new Date(j.lastPollAt).toLocaleTimeString():'Connecting…')
++(j.lastError&&!j.connected?' ('+j.lastError+')':''):'';
+if(j.mcpUrl)document.getElementById('relayUrl').value=j.mcpUrl;
+const apps=j.pendingApprovals||[];
+document.getElementById('relayApprovals').innerHTML=apps.map(a=>
+'<div class="step" style="border-color:#ffb84d"><h3>Approval needed</h3>'+
+'<p><b>'+esc(a.client_name)+'</b> wants to connect'+(a.scope?' ('+esc(a.scope)+')':'')+
+'. Check that this code matches the one shown by the web AI: <b style="font-size:20px;letter-spacing:2px">'+esc(a.code)+'</b></p>'+
+'<div class="row"><button data-approve="'+esc(a.id)+'">Approve</button>'+
+'<button class="ghost" data-deny="'+esc(a.id)+'">Deny</button></div></div>').join('');
+document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>decideRelay(b.getAttribute('data-approve'),'approve'));
+document.querySelectorAll('[data-deny]').forEach(b=>b.onclick=()=>decideRelay(b.getAttribute('data-deny'),'deny'));
+const clients=j.clients||[];
+document.getElementById('relayClients').innerHTML=j.clientsError?'<p class="hint">'+esc(j.clientsError)+'</p>'
+:clients.length?clients.map(c=>'<div class="post"><div class="row"><b style="flex:1">'+esc(c.client_name)+'</b>'+
+'<span class="pill">Connected</span><button class="ghost" data-revoke="'+esc(c.id)+'">Revoke</button></div>'+
+'<p class="hint" style="margin:6px 0 0">'+(c.scope?esc(c.scope)+' · ':'')+
+(c.last_used_at?'Last used '+esc(new Date(c.last_used_at).toLocaleString()):'Not used yet')+'</p></div>').join('')
+:'<p class="hint">None yet. Add the Server URL to a web AI and approve it here.</p>';
+document.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=()=>revokeRelay(b.getAttribute('data-revoke')));}
+async function toggleRelay(){const msg=document.getElementById('relayMsg');const btn=document.getElementById('relayToggle');
+const turningOn=!(relayState&&relayState.enabled);
+if(!turningOn&&!confirm('Turn off web access? Connected web AIs will be disconnected and must be approved again if you turn it back on. Your Server URL stays the same.'))return;
+btn.disabled=true;msg.className='msg';msg.textContent=turningOn?'Turning web access on…':'Turning web access off…';
+const{j}=await api(turningOn?'/api/relay/enable':'/api/relay/disable',{});btn.disabled=false;
+if(!j.ok){msg.className='msg err';msg.textContent='❌ '+(j.error||'Something went wrong');return;}
+msg.className='msg '+(j.warning?'err':'ok');
+msg.textContent=j.warning?('⚠️ '+j.warning):turningOn
+?'✅ Web access is on. Copy your Server URL into Claude.ai, ChatGPT or Gemini, then approve it here.'+(j.autostartHint?' '+j.autostartHint:'')
+:'Web access is off. Web AIs can no longer reach this PC.';
 load();
+loadRelay();}
+async function decideRelay(id,decision){const msg=document.getElementById('relayMsg');
+const{j}=await api('/api/relay/approval',{id,decision});
+msg.className='msg '+(j.ok?'ok':'err');
+msg.textContent=j.ok?(decision==='approve'?'✅ Approved — the web AI is connected. Ask it to “list my Instagram posts” as a first test.':'Denied. Nothing was connected.')
+:'❌ '+(j.error||'Could not send your decision — please try again.');
+loadRelay();}
+async function revokeRelay(id){if(!confirm('Revoke this web AI? It will no longer be able to post until you approve it again.'))return;
+const msg=document.getElementById('relayMsg');
+const{j}=await api('/api/relay/clients/revoke',{client_record_id:id});
+msg.className='msg '+(j.ok?'ok':'err');
+msg.textContent=j.ok?'Revoked. That web AI can no longer reach this PC.':'❌ '+(j.error||'Could not revoke — please try again.');
+loadRelay();}
+function copyRelayUrl(){const el=document.getElementById('relayUrl');el.select();
+navigator.clipboard.writeText(el.value).then(()=>{el.blur();
+document.getElementById('relayCopyMsg').textContent='Copied ✓';});}
+function reconnectIg(){document.getElementById('connectCard').scrollIntoView({behavior:'smooth',block:'start'});doOneClick();}
+load();
+setInterval(loadRelay,3000); // approval cards appear without refresh; also keeps dashboard awake while open
 </script></body></html>`;

@@ -36,6 +36,22 @@ import {
   getRefreshToken,
   rotateRefreshToken,
   revokeRefreshTokensForUser,
+  getRelay,
+  createRelay,
+  touchRelayEnroll,
+  deleteRelay,
+  createRelayClient,
+  getRelayClientByClientId,
+  listRelayClients,
+  countRelayClients,
+  revokeRelayClient,
+  createRelayCode,
+  getRelayCode,
+  consumeRelayCode,
+  createRelayToken,
+  getRelayToken,
+  revokeRelayToken,
+  revokeRelayTokenFamily,
 } from "../src/db-pg.js";
 import { hashToken } from "../src/security.js";
 
@@ -56,6 +72,10 @@ after(async () => {
   await pool.query(`DELETE FROM media_files WHERE media_id LIKE 'pg-%'`);
   await pool.query(`DELETE FROM download_counts WHERE version = 'pg-test-1.0.0'`);
   await pool.query(`DELETE FROM refresh_tokens WHERE ig_user_id_hash = 'pg-refresh-user'`);
+  await pool.query(`DELETE FROM relay_oauth_tokens WHERE relay_id LIKE 'pg-relay-%'`);
+  await pool.query(`DELETE FROM relay_oauth_codes WHERE relay_id LIKE 'pg-relay-%'`);
+  await pool.query(`DELETE FROM relay_oauth_clients WHERE relay_id LIKE 'pg-relay-%'`);
+  await pool.query(`DELETE FROM relays WHERE relay_id LIKE 'pg-relay-%'`);
   await closeDb(pool);
 });
 
@@ -147,4 +167,54 @@ it("pg: refresh credential rotates once, reuse revokes family", async () => {
   await createRefreshToken(pool, { token: "pg-refresh-2", igUserIdHash: "pg-refresh-user" });
   await revokeRefreshTokensForUser(pool, "pg-refresh-user");
   assert.ok((await getRefreshToken(pool, "pg-refresh-2")).revoked_at);
+});
+
+it("pg: relay enroll/clients/codes/tokens round-trip, hashes only, disable wipes", async () => {
+  const relayId = "pg-relay-1";
+  assert.equal(await createRelay(pool, { relayId, secretHash: hashToken("pg-relay-secret") }), true);
+  assert.equal(await createRelay(pool, { relayId, secretHash: hashToken("other") }), false);
+  const relay = await getRelay(pool, relayId);
+  assert.equal(relay.secret_hash, hashToken("pg-relay-secret"));
+  assert.equal(typeof relay.created_at, "number");
+  await touchRelayEnroll(pool, relayId);
+
+  const client = await createRelayClient(pool, {
+    id: "pg-relay-client-1", relayId, clientId: "pg-client", clientName: "PG AI",
+    clientSecretHash: null, tokenEndpointAuthMethod: "none",
+    redirectUris: ["https://example.com/cb"], grantTypes: ["authorization_code", "refresh_token"],
+    applicationType: "web", scope: "mcp",
+  });
+  assert.equal(client.client_name, "PG AI");
+  assert.equal((await getRelayClientByClientId(pool, relayId, "pg-client")).id, "pg-relay-client-1");
+  assert.equal(await countRelayClients(pool, relayId), 1);
+  // Registered but no active token yet: not "connected", not listed.
+  assert.equal((await listRelayClients(pool, relayId)).length, 0);
+
+  await createRelayCode(pool, {
+    codeHash: hashToken("pg-code"), relayId, clientRecordId: client.id, clientId: "pg-client",
+    clientName: "PG AI", redirectUri: "https://example.com/cb", codeChallenge: "chal",
+    scope: "mcp", resource: "https://example.com/u/pg-relay-1/mcp", expiresAt: Date.now() + 300_000,
+  });
+  assert.ok(await getRelayCode(pool, hashToken("pg-code")));
+  assert.ok(await consumeRelayCode(pool, hashToken("pg-code")));
+  assert.equal(await consumeRelayCode(pool, hashToken("pg-code")), null); // single-use
+
+  await createRelayToken(pool, {
+    tokenHash: hashToken("pg-refresh"), relayId, clientRecordId: client.id, clientId: "pg-client",
+    kind: "refresh", familyId: "pg-family", scope: "mcp",
+    resource: "https://example.com/u/pg-relay-1/mcp", expiresAt: Date.now() + 300_000,
+  });
+  assert.ok(await revokeRelayToken(pool, hashToken("pg-refresh")));
+  assert.equal(await revokeRelayToken(pool, hashToken("pg-refresh")), null);
+  assert.ok((await getRelayToken(pool, hashToken("pg-refresh"))).revoked_at);
+  assert.equal(await revokeRelayTokenFamily(pool, "pg-family"), 0); // already revoked
+
+  // Revoke deletes tokens/codes but keeps the registration so the same
+  // client_id can reconnect through a fresh approval.
+  assert.equal(await revokeRelayClient(pool, relayId, client.id), true);
+  assert.equal(await getRelayToken(pool, hashToken("pg-refresh")), null); // tokens deleted
+  assert.ok(await getRelayClientByClientId(pool, relayId, "pg-client")); // registration kept
+  assert.equal((await listRelayClients(pool, relayId)).length, 0);
+  assert.equal(await deleteRelay(pool, relayId), true);
+  assert.equal(await getRelay(pool, relayId), null);
 });

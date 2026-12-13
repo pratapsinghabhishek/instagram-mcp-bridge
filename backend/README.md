@@ -67,6 +67,16 @@ tests already do this against a fake Meta server; to do it by hand, see
 | `DELETE /media/:id` | Header `X-Delete-Token` (from the upload response). The bridge calls this right after a post succeeds. |
 | `POST /stats/download` | Body `{ os, version }`. Anonymous count, one row per (day, os, version). |
 | `GET /stats/downloads` | Public aggregate totals for the last 30 days. |
+| `POST /relay/enroll` | Bridge enrolls `{ relay_id, relay_secret }` (base64url random; only the secret's SHA-256 is stored). Returns `{ ok, mcp_url }`. Re-enroll with the same secret is idempotent. |
+| `POST /relay/poll` | Bridge long-poll (25s, `Authorization: Bearer <relay_secret>`, body `{ relay_id }`). Returns `{ items }` — MCP requests and OAuth approval requests. MCP items are delivered exactly once; an undecided, unexpired approval is re-surfaced on every poll response until decided/expired (the GUI and a headless process may poll simultaneously; the bridge de-dupes approvals by id). |
+| `POST /relay/respond` / `/relay/approval` | Bridge returns an MCP result / approves or denies a web-AI connection. |
+| `POST /relay/clients` / `/relay/clients/revoke` / `/relay/disable` | List connected web-AI clients (only those with an active token), revoke one (tokens/codes deleted immediately; the DCR/CIMD registration is kept so the same client can reconnect through a fresh approval instead of an "Unknown client" dead end), or disable web access entirely (relay + clients + tokens deleted). |
+| `POST /u/:relay_id/mcp` | Per-user MCP endpoint for web AIs (Claude/ChatGPT/Gemini). OAuth 2.1 access token required; request is relayed to the bridge on the user's PC. Bridge offline → fast 503. |
+| `GET /u/:relay_id/.well-known/oauth-protected-resource` (+ path-suffixed `/.well-known/oauth-protected-resource/u/:relay_id/mcp`) | RFC 9728 Protected Resource Metadata. |
+| `GET /u/:relay_id/.well-known/oauth-authorization-server` (+ path-inserted `/.well-known/oauth-authorization-server/u/:relay_id`) | RFC 8414 Authorization Server Metadata (issuer `<base>/u/:relay_id`). |
+| `POST /u/:relay_id/oauth/register` | Dynamic Client Registration (RFC 7591). CIMD (https `client_id` metadata URL) is also supported. |
+| `GET /u/:relay_id/oauth/authorize` | Authorization endpoint: PKCE S256 required; shows a waiting page while the user approves in the bridge app on their PC. Redirect carries RFC 9207 `iss`. |
+| `POST /u/:relay_id/oauth/token` | Code exchange + rotating refresh tokens (reuse revokes the family). Access 24h; refresh 90d and issued only when `offline_access` was granted and the client registered the `refresh_token` grant. Hashes only in DB. |
 
 ### The OAuth loop, end to end
 
@@ -112,6 +122,26 @@ account is also written to `.env` for backward compatibility, and
 a legacy single `.env` account is migrated into the list on first
 use. It accepts `--config <path>` (or `BRIDGE_CONFIG_PATH`) to say
 where `config.json` lives. It never logs a token.
+
+### Web relay (web AIs connect to a per-user MCP URL)
+
+The bridge on the user's PC dials out — no inbound port is opened. It
+enrolls once (`/relay/enroll`), then long-polls `/relay/poll`. A web AI
+adds `https://<backend>/u/<relay_id>/mcp` as a custom connector,
+discovers OAuth via the well-known metadata, registers (DCR) or presents
+a Client ID Metadata Document, and the user approves the connection in
+the bridge app (the browser waiting page and the app show the same
+short code). MCP calls are queued to the bridge, executed locally where
+the Instagram token lives — **the IG token never reaches this backend on
+the relay path** — and answered via `/relay/respond`.
+
+Relays, OAuth clients and token hashes are DB-backed (migration
+`003_relay`), so a backend restart does not force reconnects. Queues and
+pending approvals are in-memory (single instance): a restart drops a
+pending MCP request (the client retries) and expires in-flight
+approvals. Set `PUBLIC_BASE_URL` (or `BACKEND_PUBLIC_URL`) to the public
+https origin so MCP URLs and OAuth issuers are stable; otherwise the
+base is derived from the request Host over https.
 
 ### Temp media uploads
 
@@ -300,7 +330,7 @@ Note: the redirect URI registered in the Meta App must match
 ## Env vars
 
 See `.env.example` for the full list with comments. The ones that
-matter: `PORT`, `HOST`, `BACKEND_PUBLIC_URL`, `TRUST_PROXY`,
+matter: `PORT`, `HOST`, `BACKEND_PUBLIC_URL`, `PUBLIC_BASE_URL` (relay/MCP base URL; falls back to `BACKEND_PUBLIC_URL`, then the request Host), `TRUST_PROXY`,
 `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID` (Facebook Login for Business configuration id — see Meta App settings step 5b), `META_API_VERSION` (default `v21.0`),
 `DB_PATH` (local SQLite only), `DATABASE_URL` (hosted Postgres — when
 set, the pg adapter is used instead of SQLite), `MEDIA_STORAGE`,
@@ -318,11 +348,14 @@ backend/
   migrations/
     001_init.sql          SQLite schema (auto-applied on boot)
     001_init.postgres.sql Postgres translation (manual step)
+    002_refresh_tokens.*  rotating upload-ticket refresh credentials
+    003_relay.*           web-relay + OAuth 2.1 tables (hashes only)
   src/
     server.js             HTTP server, routing, rate limits, boot
     db.js                 SQLite layer (local dev)
     db-pg.js              Postgres layer (hosted, `pg`; same functions, async)
     dbAdapter.js          picks SQLite vs Postgres from DATABASE_URL
+    relay.js              web relay + OAuth 2.1 for web AIs (DCR/CIMD/PKCE)
     oauth.js              Meta OAuth: auth URL, code/long-token exchange,
                           IG account resolution, callback page
     media.js              upload tickets, temp upload/serve/delete, sweeper
@@ -339,6 +372,7 @@ backend/
     oauth.test.js         auth URL, exchanges (stub fetch), IG resolution
     media.test.js         magic bytes, ticket gating, upload flow
     server.test.js        FULL end-to-end vs a fake Meta server
+    relay.test.js         relay + OAuth 2.1 end-to-end (CIMD stubbed)
     oauth-config.test.js  /start without Meta creds -> 503
   data/                   git-ignored: bridge.db + temp media (created on boot)
 ```

@@ -38,11 +38,12 @@
  * startup.ts), so a default switch made by set_default_account is
  * visible to the very next tool call in the same running bridge.
  */
-import { existsSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, chmodSync, unlinkSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { renameSyncWithFallback } from "./fs-utils.js";
 import { join } from "node:path";
-import { config, bridgeDir } from "./config.js";
-import { storeToken, retrieveToken, storedTokenFromEntry, tokenStoreEnabled, tokenStoreKind } from "./token-store.js";
+import { config, configDir, ensureParentDir } from "./config.js";
+import { storeToken, retrieveToken, storedTokenFromEntry, tokenStoreEnabled, tokenStoreKind, describeTokenStore } from "./token-store.js";
 
 export interface Account {
   /** Short slug, e.g. "stud-playz". Typed by the user / AI. */
@@ -77,7 +78,7 @@ export function tokenExpiryInfo(account: Account): { days: number | null; soon: 
 export const LEGACY_ACCOUNT_ID = "default";
 
 function configPath(): string {
-  return join(bridgeDir(), "config.json");
+  return join(configDir(), "config.json");
 }
 
 function readConfigJson(): Record<string, unknown> {
@@ -125,13 +126,17 @@ function migrationAllowed(): boolean {
 /** Atomic config.json rewrite (tmp + rename), 0600, every other key preserved. */
 function writeConfigJsonAtomic(cfg: Record<string, unknown>): boolean {
   const p = configPath();
-  const tmp = `${p}.tmp-${process.pid}`;
+  // Random temp name + O_EXCL: a pre-planted symlink at a predictable
+  // temp path must not redirect this write (it can contain tokens).
+  const tmp = `${p}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
-    writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+    ensureParentDir(p);
+    writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600, flag: "wx" });
     renameSyncWithFallback(tmp, p);
     try { chmodSync(p, 0o600); } catch { /* Windows: mode is best-effort */ }
     return true;
   } catch {
+    try { unlinkSync(tmp); } catch { /* never created */ }
     return false;
   }
 }
@@ -166,7 +171,7 @@ export function migratePlaintextTokens(): TokenMigrationResult[] {
       results.push({
         account_id: id,
         status: "kept_plain_text",
-        detail: `OS credential store (${tokenStoreKind() ?? "unsupported OS"}) unavailable or verification failed — plain-text token kept in config.json, nothing lost. Set BRIDGE_TOKEN_STORE=off to silence this.`,
+        detail: `OS credential store unavailable or verification failed — plain-text token kept in config.json (0600), nothing lost. ${describeTokenStore()} Set BRIDGE_TOKEN_STORE=off to silence this.`,
       });
       continue;
     }
@@ -184,7 +189,7 @@ export function migratePlaintextTokens(): TokenMigrationResult[] {
     // matches a token we just migrated and verified. Other .env lines
     // (IG_USER_ID, IG_DRY_RUN, ticket…) are preserved.
     try {
-      const envPath = join(bridgeDir(), ".env");
+      const envPath = join(configDir(), ".env");
       if (existsSync(envPath) && migratedPlainTokens.size > 0) {
         const lines = readFileSync(envPath, "utf-8").split("\n");
         const kept = lines.filter((line) => {
@@ -257,9 +262,8 @@ export function getAccounts(): Account[] {
         if (!retrieveWarned.has(a.id)) {
           retrieveWarned.add(a.id);
           console.error(
-            `[instagram-mcp-bridge] Account "${a.id}": token is in the OS credential store but could not be read back ` +
-              `(locked keychain / different OS user / entry deleted). This account is unavailable until you reconnect ` +
-              `Instagram by running --setup again. No other account is affected.`,
+            `[instagram-mcp-bridge] Account "${a.id}": token is in the OS credential store but could not be read back. ` +
+              `${describeTokenStore()} This account is unavailable until then, or until you reconnect Instagram in the dashboard. No other account is affected.`,
           );
         }
         continue;
@@ -374,6 +378,7 @@ export function resolveAccount(ref?: string): AccountResolution {
 export function saveDefaultAccountId(id: string): void {
   const cfg = readConfigJson();
   cfg.default_account_id = id;
+  ensureParentDir(configPath());
   writeFileSync(configPath(), JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
 }
 

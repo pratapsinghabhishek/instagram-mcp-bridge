@@ -38,6 +38,7 @@ import {
   performUninstall,
   uninstallPagePath,
 } from "./uninstall.js";
+import { getSharedRelay } from "./relay.js";
 
 const PORT = UNINSTALL_PORT;
 
@@ -101,7 +102,17 @@ const server = createServer(async (req, res) => {
       if (!consumeUninstallToken(token)) {
         return send(res, 400, { ok: false, error: "This uninstall link has expired or was already used. Ask your AI to start uninstall again for a fresh link. Nothing was removed." });
       }
+      // Best-effort server-side revocation of web-AI access first.
+      let relayDisable: "disabled" | "failed" | "not_enabled" = "not_enabled";
+      try {
+        const relay = getSharedRelay();
+        if (relay.status().enabled) {
+          const d = await relay.disable();
+          relayDisable = d.warning ? "failed" : "disabled";
+        }
+      } catch { relayDisable = "failed"; }
       const result = performUninstall({
+        relayDisable,
         deleteToken: body.delete_token !== false,
         feedbackReason: typeof body.feedback_reason === "string" ? body.feedback_reason : "",
         feedbackText: typeof body.feedback_text === "string" ? body.feedback_text : "",

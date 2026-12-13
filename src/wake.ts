@@ -12,8 +12,8 @@
  * wake-helper.js stays as a dev fallback with the same behaviour.
  *
  * Security (unchanged from wake-helper.js): wake/stop need the wake
- * secret (WAKE_SECRET env/.env or the .wake-secret file in the bridge
- * folder, generated 0600 if absent); 5 wrong tokens from one IP
+ * secret (WAKE_SECRET env/.env or the .wake-secret file in the
+ * settings folder, generated 0600 if absent); 5 wrong tokens from one IP
  * block that IP for 60s; /status reveals only running/uptime; the
  * Instagram token is never held here. Listens on all interfaces so
  * Tailscale can reach it — never expose the PC to the public
@@ -24,10 +24,10 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { bridgeDir, config, isSingleExecutable } from "./config.js";
+import { configDir, config, ensureParentDir, installDir, isSingleExecutable } from "./config.js";
 
 /** How to launch the full bridge in HTTP mode from this install. */
-export function bridgeHttpCommand(dir: string = bridgeDir()): { file: string; args: string[] } {
+export function bridgeHttpCommand(dir: string = installDir()): { file: string; args: string[] } {
   if (isSingleExecutable()) return { file: process.execPath, args: ["--http"] };
   return { file: process.execPath, args: [join(dir, "dist", "index.js"), "--http"] };
 }
@@ -41,7 +41,7 @@ export interface WakeOptions {
 }
 
 export function startWakeHelper(opts: WakeOptions = {}): Server {
-  const dir = opts.dir ?? bridgeDir();
+  const dir = opts.dir ?? configDir();
   const port = opts.port ?? config.wakePort;
   const idleMin = config.idleTimeoutMinutes;
   const log = opts.log ?? ((m: string) => console.error(m));
@@ -51,8 +51,9 @@ export function startWakeHelper(opts: WakeOptions = {}): Server {
   if (!secret && existsSync(secretFile)) secret = readFileSync(secretFile, "utf-8").trim();
   if (!secret) {
     secret = randomBytes(32).toString("hex");
+    ensureParentDir(secretFile);
     writeFileSync(secretFile, secret, { mode: 0o600 });
-    log("[wake-helper] No WAKE_SECRET set — generated one and saved it to .wake-secret in the bridge folder. Copy it into your AI's wake config.");
+    log(`[wake-helper] No WAKE_SECRET set — generated one and saved it to ${secretFile}. Copy it into your AI's wake config.`);
   }
 
   let child: ChildProcess | null = null;
@@ -64,9 +65,9 @@ export function startWakeHelper(opts: WakeOptions = {}): Server {
     if (opts.spawnBridge) {
       child = opts.spawnBridge();
     } else {
-      const cmd = bridgeHttpCommand(dir);
+      const cmd = bridgeHttpCommand();
       child = spawn(cmd.file, cmd.args, {
-        cwd: dir,
+        cwd: installDir(),
         stdio: "inherit",
         env: { ...process.env, IDLE_TIMEOUT_MINUTES: String(idleMin) },
       });

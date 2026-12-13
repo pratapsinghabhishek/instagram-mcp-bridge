@@ -31,7 +31,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { bridgeDir, config } from "./config.js";
+import { configDir, config, ensureParentDir } from "./config.js";
 import { upsertEnvFile } from "./env-file.js";
 import { migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
 
@@ -76,6 +76,7 @@ function readConfigJson(p: string): Record<string, unknown> {
 }
 
 function writeConfigJson(p: string, cfg: Record<string, unknown>): void {
+  ensureParentDir(p);
   writeFileSync(p, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
   try { chmodSync(p, 0o600); } catch { /* best-effort */ }
 }
@@ -154,8 +155,8 @@ export function startConnect(opts: ConnectOptions = {}): Server {
   const backend = (opts.backend || config.backendUrl).replace(/\/$/, "");
   const port = opts.port ?? 8791;
   const paths: Paths = {
-    envPath: opts.envPath ?? join(bridgeDir(), ".env"),
-    configPath: opts.configPath ?? join(bridgeDir(), "config.json"),
+    envPath: opts.envPath ?? join(configDir(), ".env"),
+    configPath: opts.configPath ?? join(configDir(), "config.json"),
   };
   const log = opts.log ?? ((m: string) => console.log(m));
   const deliveryToken = randomBytes(32).toString("base64url");

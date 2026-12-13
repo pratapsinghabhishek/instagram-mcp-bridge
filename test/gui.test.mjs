@@ -187,7 +187,7 @@ test("OAuth connect: start -> Facebook callback -> verified + saved, secret neve
   });
 });
 
-test("AI clients: list/add/remove routes need session token, web AI honest placeholder", async () => {
+test("AI clients: list/add/remove routes need session token, web AI section live", async () => {
   const aiHome = mkdtempSync(join(tmpdir(), "ig-bridge-gui-ai-"));
   mkdirSync(join(aiHome, ".cursor"), { recursive: true });
   const gui = await startGui({
@@ -208,7 +208,12 @@ test("AI clients: list/add/remove routes need session token, web AI honest place
     const page = await (await fetch(gui.url)).text();
     assert.match(page, /On this computer/);
     assert.match(page, /Web AI/);
-    assert.match(page, /Coming soon/);
+    assert.ok(!/coming soon/i.test(page), "web AI is live, no coming-soon placeholder");
+    assert.match(page, /Enable web access/);
+    assert.match(page, /Server URL/);
+    assert.match(page, /Claude\.ai/);
+    assert.match(page, /most likely/); // honest Gemini wording
+    assert.match(page, /keep this computer on/i);
     assert.match(page, /Any other AI/);
 
     const bad = await call("/api/ai-clients", undefined, "wrong-token-wrong-token-wrong-token-0000");

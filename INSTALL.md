@@ -64,9 +64,12 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
      SmartScreen warning, and we no longer ask anyone to do it.
      The checksum is the check that matters.
    - **Mac:** Gatekeeper will block it at first ("cannot be opened
-     because the developer cannot be verified"). Right-click the
-     file and choose Open, or use System Settings → Privacy &
-     Security → Open Anyway.
+     because the developer cannot be verified"). Verify the checksum
+     first, then right-click (or Control-click) the file and choose
+     **Open → Open**, or use System Settings → Privacy & Security →
+     Open Anyway. **Do not import any certificate** or disable
+     Gatekeeper — we will never ask you to; the checksum is the
+     check that matters.
    - **Linux:** `chmod +x` the file first, then run it.
 6. **Double-clicking opens a dashboard in your browser** — status,
    step-by-step Instagram setup (your own Meta App), the AI config
@@ -76,8 +79,17 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
    is the terminal screen, `--gui` forces the dashboard,
    `--list-tools` prints the 12 tools.
    With no settings it runs in dry-run mode (safe — nothing is
-   posted). Your settings live in `config.json` (or `.env`) in the
-   SAME folder as the program file.
+   posted). Your settings (`config.json`, `.env`) live in a per-user
+   settings folder — Windows: `%APPDATA%\InstagramPostingBridge`;
+   macOS: `~/Library/Application Support/InstagramPostingBridge`;
+   Linux: `~/.config/instagram-posting-bridge` (or
+   `$XDG_CONFIG_HOME/instagram-posting-bridge`) — **not** next to the
+   program file. Updating = download the new program file and run it
+   from anywhere; your Instagram connection, Web AI access and
+   settings are kept, with no reconnect. Settings left next to an
+   older program file are copied over automatically on first run
+   (never overwritten if the settings folder already has some; the
+   old files stay as a backup).
 7. Connect Instagram once (see "How to connect Instagram" below)
    and add the bridge to your AI's MCP config (see "How to connect
    your AI"). After that, just tell your AI "post this reel".
@@ -94,14 +106,14 @@ handles startup mode and uninstall for you.
   executable — Node.js is built in, the user never installs Node).
 - `uninstall.html` — put it next to the program file; the bridge
   serves it on localhost only when you ask your AI to uninstall.
-- `.env.example` — copy to `.env` next to the program file if you
-  connect the old single-account way.
-- The program reads its settings from the folder it sits in:
-  `config.json` (accounts, default account, startup mode) or `.env`.
-  A small code change makes this work: `src/config.ts` has one
-  SEA-aware `bridgeDir()` — when the executable IS the bridge, its
-  own folder is the install folder. Normal `node dist/index.js`
-  runs are unaffected (all tests still pass).
+- Settings are created for you in the per-user settings folder
+  above (`config.json`: accounts, default account, startup mode,
+  relay identity; `.env`: first-account/ticket values). You never
+  need to edit them by hand.
+- `src/config.ts` resolves the settings folder per OS for the
+  downloaded program, migrates a legacy beside-the-file config once,
+  and keeps developer runs (`node dist/index.js`) repo-local.
+  `BRIDGE_CONFIG_DIR` overrides the location (tests/support).
 
 ## Packaging per OS (how the one-click file is made)
 
@@ -217,10 +229,12 @@ Open the dashboard (double-click the program) → **Connect your AI**:
   tool's config is saved first, only the bridge entry is added, and
   **Remove** undoes it. Restart the AI tool afterwards. No secret
   is written into any AI config.
-- **Web AI (Claude.ai / ChatGPT / Gemini):** coming soon — browser
-  AIs need a secure web link to this PC, which is being built next.
-  It will work via Server URL + OAuth sign-in (exact plan limits
-  to be verified live).
+- **Web AI (Claude.ai / ChatGPT / Gemini):** click **Enable web
+  access**, paste your personal Server URL into the web AI, and
+  approve it in the dashboard. Keep this PC on while a web AI posts;
+  with Auto-start ON, the relay reconnects after a reboot. Claude.ai
+  is the most reliable; ChatGPT posting may need a paid plan; Gemini
+  custom MCP is officially limited and may not appear.
 - **Any other AI:** copy the prompt card to your AI (it writes the
   caption, you paste it into the dashboard post form), or copy the
   manual MCP config block into any MCP tool yourself.
@@ -229,20 +243,22 @@ Open the dashboard (double-click the program) → **Connect your AI**:
 
 ## Change the startup mode later (any time, no reinstall)
 
-There is no mode question at install in v1.0.0 (default is
-on-demand), and honest gap: auto-start needs `wake-helper.js` next
-to the bridge, which is **not** inside the single-file download —
-so for download users auto-start does not work yet. Where the wake
-helper is present, tell any AI "switch the bridge to auto-start"
-(or "to on-demand") to change mode any time.
-The AI must ask you Yes/No first; only after you say Yes does the
-switch happen, instantly, with no reinstall. The mode is saved in
-`config.json` (`startup_mode`) and the OS auto-start entry is
-created/removed: Windows HKCU Run value (your user hive, **no admin**
-needed for the switch), macOS LaunchAgent plist, Linux autostart
-`.desktop` file. If the OS entry cannot be changed, the mode is not
-saved and the AI tells you exactly what failed. See README.md
-("Switch startup mode any time") and `src/startup.ts` for the code.
+There is no mode question at install (default is on-demand). Use the
+dashboard's **Auto-start at login** toggle, or tell any AI "switch
+the bridge to auto-start" (or "to on-demand") — the AI must ask you
+Yes/No first; only after you say Yes does the switch happen,
+instantly, with no reinstall. The mode is saved in `config.json`
+(`startup_mode`) and the OS auto-start entries are created/removed:
+the wake helper, plus the headless web relay if Web AI access is
+enabled (enabling/disabling web access updates the relay entry
+automatically). Windows: HKCU Run values `InstagramMCPBridge` +
+`InstagramMCPBridgeRelay` (your user hive, **no admin**); macOS:
+LaunchAgent plists `com.instagram-mcp-bridge` +
+`com.instagram-mcp-bridge.relay` (restart only after a crash, never
+after a clean exit, so a disabled relay cannot loop); Linux:
+autostart `.desktop` files. If an OS entry cannot be changed, the
+mode is not saved and you are told exactly what failed. See
+README.md ("Switch startup mode any time") and `src/startup.ts`.
 
 ## How to uninstall (easy, two steps — see uninstall.html)
 
@@ -254,8 +270,12 @@ saved and the AI tells you exactly what failed. See README.md
    **Step 2:** optional feedback + tick "delete my Instagram token
    and settings" (recommended), then click the final **Uninstall**
    button. Only that click starts uninstalling.
-3. You see **"Thank you for using us"**. The bridge, wake helper and
-   auto-start are gone. Your Instagram posts stay on Instagram.
+3. You see **"Thank you for using us"**. The bridge, wake helper, web
+   relay and both auto-start entries are gone, and Web AI access is
+   revoked on the server (best effort). Your settings folder is
+   deleted **only if you ticked** the delete box in Step 2 —
+   otherwise it is kept so reinstalling reconnects instantly. Your
+   Instagram posts stay on Instagram.
 
 In v1.0.0 there is no Settings → Apps entry (no wrapped installer
 yet) — after the two steps above, delete the program file and its
@@ -272,6 +292,9 @@ npm run package                   # build dist-package/ installer payload
 npm run uninstall-server          # serve the uninstall page on localhost
 ```
 
-Node 18+ required for the developer flow. `ffprobe` (from ffmpeg) is
-optional but recommended — without it the bridge cannot check a
-video's duration locally and says so.
+Node 18+ required for the developer flow. Developer runs keep
+settings in the repo folder; `BRIDGE_CONFIG_DIR` overrides.
+`ffprobe` (from ffmpeg) is optional but recommended — without it the
+bridge cannot check a video's duration locally, says so in the
+dashboard and post result, and still posts (Instagram rejects reels
+over 90 seconds).

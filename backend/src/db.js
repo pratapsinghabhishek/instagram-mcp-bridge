@@ -25,7 +25,7 @@ export const UPLOAD_TICKET_TTL_MS = 24 * 60 * 60 * 1000;
 export const UPLOAD_TICKET_MAX_UPLOADS = 5;
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // sliding, rotates on use
 
-const MIGRATIONS = ["001_init.sql", "002_refresh_tokens.sql"].map((f) =>
+const MIGRATIONS = ["001_init.sql", "002_refresh_tokens.sql", "003_relay.sql"].map((f) =>
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", f), "utf8"),
 );
 
@@ -237,6 +237,218 @@ export function downloadStats(db, days = 30) {
 }
 
 // ---------------------------------------------------------------------------
+// Web relay + OAuth 2.1 (see src/relay.js, migrations/003_relay.sql)
+// Hashes only: relay secret, client secret, authorization code and
+// access/refresh tokens are stored as SHA-256 hex, never in plain text.
+// ---------------------------------------------------------------------------
+
+export function getRelay(db, relayId) {
+  return db.prepare(
+    `SELECT relay_id, secret_hash, created_at, last_enroll_at
+     FROM relays WHERE relay_id = ?`,
+  ).get(relayId) ?? null;
+}
+
+/** Insert a new relay. Returns false when the id already exists (the caller
+ *  then verifies the secret against the stored hash — re-enroll). */
+export function createRelay(db, { relayId, secretHash }) {
+  const now = Date.now();
+  const r = db.prepare(
+    `INSERT INTO relays (relay_id, secret_hash, created_at, last_enroll_at)
+     VALUES (?, ?, ?, ?) ON CONFLICT (relay_id) DO NOTHING`,
+  ).run(relayId, secretHash, now, now);
+  return r.changes > 0;
+}
+
+export function touchRelayEnroll(db, relayId) {
+  db.prepare(`UPDATE relays SET last_enroll_at = ? WHERE relay_id = ?`).run(Date.now(), relayId);
+}
+
+/** Delete a relay and everything it owns (clients, codes, tokens). */
+export function deleteRelay(db, relayId) {
+  db.prepare(`DELETE FROM relay_oauth_tokens WHERE relay_id = ?`).run(relayId);
+  db.prepare(`DELETE FROM relay_oauth_codes WHERE relay_id = ?`).run(relayId);
+  db.prepare(`DELETE FROM relay_oauth_clients WHERE relay_id = ?`).run(relayId);
+  return db.prepare(`DELETE FROM relays WHERE relay_id = ?`).run(relayId).changes > 0;
+}
+
+export function createRelayClient(db, c) {
+  db.prepare(
+    `INSERT INTO relay_oauth_clients
+       (id, relay_id, client_id, client_name, client_secret_hash,
+        token_endpoint_auth_method, redirect_uris, grant_types,
+        application_type, scope, created_at, last_used_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+  ).run(
+    c.id, c.relayId, c.clientId, c.clientName, c.clientSecretHash ?? null,
+    c.tokenEndpointAuthMethod ?? "none", JSON.stringify(c.redirectUris),
+    JSON.stringify(c.grantTypes ?? ["authorization_code", "refresh_token"]),
+    c.applicationType ?? null, c.scope ?? "mcp", Date.now(),
+  );
+  return getRelayClientByRecordId(db, c.id);
+}
+
+export function getRelayClientByClientId(db, relayId, clientId) {
+  return db.prepare(
+    `SELECT * FROM relay_oauth_clients WHERE relay_id = ? AND client_id = ?`,
+  ).get(relayId, clientId) ?? null;
+}
+
+export function getRelayClientByRecordId(db, recordId) {
+  return db.prepare(
+    `SELECT * FROM relay_oauth_clients WHERE id = ?`,
+  ).get(recordId) ?? null;
+}
+
+/** Connected clients only: a registration with no active (unexpired,
+ *  unrevoked) token — never approved, expired, or revoked — is not
+ *  "connected" and must not show in the bridge UI. The registration row
+ *  itself is kept (see revokeRelayClient) so the same web AI can
+ *  reconnect through a fresh approval instead of a dead end. */
+export function listRelayClients(db, relayId) {
+  return db.prepare(
+    `SELECT c.id, c.client_id, c.client_name, c.scope, c.created_at, c.last_used_at
+     FROM relay_oauth_clients c
+     WHERE c.relay_id = ?
+       AND EXISTS (SELECT 1 FROM relay_oauth_tokens t
+                   WHERE t.client_record_id = c.id
+                     AND t.revoked_at IS NULL AND t.expires_at > ?)
+     ORDER BY c.created_at ASC`,
+  ).all(relayId, Date.now());
+}
+
+export function countRelayClients(db, relayId) {
+  return db.prepare(
+    `SELECT COUNT(*) AS n FROM relay_oauth_clients WHERE relay_id = ?`,
+  ).get(relayId)?.n ?? 0;
+}
+
+/** Update last_used_at, at most once a minute per client (MCP calls are
+ *  frequent; this row is display metadata, not an audit log). */
+export function touchRelayClient(db, recordId) {
+  db.prepare(
+    `UPDATE relay_oauth_clients SET last_used_at = ?
+     WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)`,
+  ).run(Date.now(), recordId, Date.now() - 60_000);
+}
+
+/** Revoke one connected client: delete its tokens and pending codes so
+ *  access dies immediately, but KEEP the DCR/CIMD registration row.
+ *  Deleting the registration dead-ended reconnects ("Unknown client" —
+ *  web AIs do not re-register on their own); keeping it means the same
+ *  client_id can authorize again, which still needs a fresh approval
+ *  in the bridge app, so no access is restored silently. The client
+ *  disappears from listRelayClients because it has no active token.
+ *  Scoped to the relay so one bridge can never revoke another's
+ *  client. Returns false if unknown; revoking an already-revoked
+ *  client is a no-op success. */
+export function revokeRelayClient(db, relayId, recordId) {
+  const row = db.prepare(
+    `SELECT id, client_id FROM relay_oauth_clients WHERE relay_id = ? AND id = ?`,
+  ).get(relayId, recordId);
+  if (!row) return false;
+  db.prepare(`DELETE FROM relay_oauth_tokens WHERE client_record_id = ?`).run(recordId);
+  db.prepare(`DELETE FROM relay_oauth_codes WHERE client_record_id = ? OR (relay_id = ? AND client_id = ?)`).run(recordId, relayId, row.client_id);
+  return true;
+}
+
+/** Delete up to `limit` oldest registrations that hold no active token
+ *  and no live code. Revoked/never-approved registrations are kept for
+ *  reconnect (above), so without this a DCR spam run could fill the
+ *  per-relay client cap with dead rows the user cannot clear from the
+ *  UI (they are not listed). Only called when a new registration would
+ *  exceed the cap; a pruned client simply registers again. */
+export function pruneInactiveRelayClients(db, relayId, limit) {
+  const now = Date.now();
+  const rows = db.prepare(
+    `SELECT c.id FROM relay_oauth_clients c
+     WHERE c.relay_id = ?
+       AND NOT EXISTS (SELECT 1 FROM relay_oauth_tokens t
+                       WHERE t.client_record_id = c.id
+                         AND t.revoked_at IS NULL AND t.expires_at > ?)
+       AND NOT EXISTS (SELECT 1 FROM relay_oauth_codes k
+                       WHERE k.client_record_id = c.id
+                         AND k.used_at IS NULL AND k.expires_at > ?)
+     ORDER BY c.created_at ASC LIMIT ?`,
+  ).all(relayId, now, now, limit);
+  for (const row of rows) {
+    db.prepare(`DELETE FROM relay_oauth_tokens WHERE client_record_id = ?`).run(row.id);
+    db.prepare(`DELETE FROM relay_oauth_codes WHERE client_record_id = ?`).run(row.id);
+    db.prepare(`DELETE FROM relay_oauth_clients WHERE id = ?`).run(row.id);
+  }
+  return rows.length;
+}
+
+export function createRelayCode(db, c) {
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO relay_oauth_codes
+       (code_hash, relay_id, client_record_id, client_id, client_name,
+        redirect_uri, code_challenge, scope, resource, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    c.codeHash, c.relayId, c.clientRecordId ?? null, c.clientId, c.clientName,
+    c.redirectUri, c.codeChallenge, c.scope ?? "mcp", c.resource, now, c.expiresAt,
+  );
+}
+
+/** Peek at a code in any state (validation happens before consumption). */
+export function getRelayCode(db, codeHash) {
+  return db.prepare(
+    `SELECT * FROM relay_oauth_codes WHERE code_hash = ?`,
+  ).get(codeHash) ?? null;
+}
+
+/** Atomically consume a code: succeeds once, only while unexpired. */
+export function consumeRelayCode(db, codeHash) {
+  const row = db.prepare(
+    `UPDATE relay_oauth_codes SET used_at = ?
+     WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?
+     RETURNING *`,
+  ).get(Date.now(), codeHash, Date.now());
+  return row ?? null;
+}
+
+export function createRelayToken(db, t) {
+  db.prepare(
+    `INSERT INTO relay_oauth_tokens
+       (token_hash, relay_id, client_record_id, client_id, kind, family_id,
+        scope, resource, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    t.tokenHash, t.relayId, t.clientRecordId, t.clientId, t.kind, t.familyId,
+    t.scope ?? "mcp", t.resource, Date.now(), t.expiresAt,
+  );
+}
+
+/** Token row in ANY state (active / revoked / expired) or null — refresh
+ *  reuse detection needs to see revoked rows. */
+export function getRelayToken(db, tokenHash) {
+  return db.prepare(
+    `SELECT * FROM relay_oauth_tokens WHERE token_hash = ?`,
+  ).get(tokenHash) ?? null;
+}
+
+/** Atomically revoke one active, unexpired token (refresh rotation).
+ *  Returns the row, or null when already revoked/expired/unknown. */
+export function revokeRelayToken(db, tokenHash) {
+  const row = db.prepare(
+    `UPDATE relay_oauth_tokens SET revoked_at = ?
+     WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+     RETURNING *`,
+  ).get(Date.now(), tokenHash, Date.now());
+  return row ?? null;
+}
+
+/** Revoke every active token in a rotation family (refresh reuse). */
+export function revokeRelayTokenFamily(db, familyId) {
+  return db.prepare(
+    `UPDATE relay_oauth_tokens SET revoked_at = ?
+     WHERE family_id = ? AND revoked_at IS NULL`,
+  ).run(Date.now(), familyId).changes;
+}
+
+// ---------------------------------------------------------------------------
 // Housekeeping
 // ---------------------------------------------------------------------------
 
@@ -253,5 +465,9 @@ export function purgeExpired(db, now = Date.now()) {
   // Expired refresh rows only — revoked-but-unexpired rows must stay
   // so reuse of a rotated credential is still detected.
   const refresh = db.prepare(`DELETE FROM refresh_tokens WHERE expires_at <= ?`).run(now).changes;
-  return { states, completed, tickets, refresh };
+  // Relay OAuth: expired codes and tokens (revoked refresh rows stay until
+  // expiry so reuse is still detected — same rule as refresh_tokens).
+  const relayCodes = db.prepare(`DELETE FROM relay_oauth_codes WHERE expires_at <= ?`).run(now).changes;
+  const relayTokens = db.prepare(`DELETE FROM relay_oauth_tokens WHERE expires_at <= ?`).run(now).changes;
+  return { states, completed, tickets, refresh, relayCodes, relayTokens };
 }

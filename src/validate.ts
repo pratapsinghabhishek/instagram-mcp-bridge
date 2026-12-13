@@ -25,10 +25,44 @@ export interface ValidationResult {
   info: Record<string, unknown>;
 }
 
-function probeMedia(file: string): { duration?: number; width?: number; height?: number; ffprobeMissing?: boolean } {
+export interface ProbeOptions {
+  /** Folder checked for a bundled ffprobe (test seam). */
+  exeDir?: string;
+  /** Environment for the PATH lookup (test seam). */
+  env?: NodeJS.ProcessEnv;
+}
+
+let ffprobeCache: boolean | null = null;
+
+/** Is ffprobe available (bundled beside the program, or on PATH)? */
+export function ffprobeAvailable(opts: ProbeOptions = {}): boolean {
+  if (!opts.exeDir && !opts.env && ffprobeCache !== null) return ffprobeCache;
+  const exeDir = opts.exeDir ?? dirname(process.execPath);
+  const candidates = [
+    join(exeDir, process.platform === "win32" ? "ffprobe.exe" : "ffprobe"),
+    "ffprobe",
+  ];
+  for (const bin of candidates) {
+    try {
+      execFileSync(bin, ["-version"], { encoding: "utf-8", timeout: 10_000, windowsHide: true, env: opts.env ?? process.env });
+      if (!opts.exeDir && !opts.env) ffprobeCache = true;
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return true; // ran, even if unhappy
+    }
+  }
+  if (!opts.exeDir && !opts.env) ffprobeCache = false;
+  return false;
+}
+
+export const FFPROBE_MISSING_WARNING =
+  "Duration could not be checked: ffprobe is not installed on this computer (the bridge still posts; Instagram rejects reels over 90 seconds). " +
+  "Keep the video under 90 seconds, or install ffmpeg (which includes ffprobe) to enable the local check.";
+
+function probeMedia(file: string, opts: ProbeOptions = {}): { duration?: number; width?: number; height?: number; ffprobeMissing?: boolean } {
   // Prefer an ffprobe bundled next to the bridge executable (the
   // installer can ship one so the 90s check always runs), then PATH.
-  const exeDir = dirname(process.execPath);
+  const exeDir = opts.exeDir ?? dirname(process.execPath);
   const candidates = [
     join(exeDir, process.platform === "win32" ? "ffprobe.exe" : "ffprobe"),
     "ffprobe",
@@ -38,7 +72,7 @@ function probeMedia(file: string): { duration?: number; width?: number; height?:
       const out = execFileSync(
         bin,
         ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", file],
-        { encoding: "utf-8", timeout: 15_000, windowsHide: true },
+        { encoding: "utf-8", timeout: 15_000, windowsHide: true, env: opts.env ?? process.env },
       );
       const j = JSON.parse(out) as {
         format?: { duration?: string };
@@ -102,7 +136,7 @@ export function checkFileExists(pathOrUrl: string, label: string): ValidationRes
   return r;
 }
 
-export function checkVideo(file: string): ValidationResult {
+export function checkVideo(file: string, probeOpts: ProbeOptions = {}): ValidationResult {
   const r = checkFileExists(file, "video");
   if (!r.ok) return r;
   const ext = extOf(file);
@@ -111,7 +145,7 @@ export function checkVideo(file: string): ValidationResult {
     r.errors.push(`Video must be MP4 or MOV, got "${ext}".`);
   }
   if (!isUrl(file)) {
-    const probe = probeMedia(file);
+    const probe = probeMedia(file, probeOpts);
     if (probe.duration !== undefined) {
       r.info.duration_seconds = Number(probe.duration.toFixed(2));
       if (probe.duration >= MAX_REEL_SECONDS) {
@@ -124,7 +158,7 @@ export function checkVideo(file: string): ValidationResult {
     } else {
       r.warnings.push(
         probe.ffprobeMissing
-          ? "Duration could not be checked: ffprobe is not installed on this PC (the bridge still posts; Instagram rejects reels over 90s). Keep the video under 90 seconds, or install ffmpeg to enable the local check."
+          ? FFPROBE_MISSING_WARNING
           : "Duration could not be read from this file (ffprobe could not parse it) — the bridge still posts, but Instagram rejects reels over 90s and may reject a damaged file. Check the video plays correctly and is under 90 seconds.",
       );
     }

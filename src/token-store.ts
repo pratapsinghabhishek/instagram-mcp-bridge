@@ -67,6 +67,16 @@ export function tokenStoreKind(platform: string = process.platform): TokenStoreK
 
 const SERVICE = "instagram-mcp-bridge";
 
+/** Plain-English name + fix for this platform's credential store. */
+export function describeTokenStore(platform: string = process.platform): string {
+  const kind = tokenStoreKind(platform);
+  if (!tokenStoreEnabled()) return "OS credential store is turned off (BRIDGE_TOKEN_STORE=off) — tokens stay in config.json (0600, owner-only).";
+  if (kind === "dpapi") return "Windows DPAPI (tied to this Windows user account on this PC). If it cannot be read, sign in as the same Windows user, or reconnect Instagram once.";
+  if (kind === "keychain") return "macOS Keychain. If it cannot be read, unlock your login keychain (Keychain Access app), or reconnect Instagram once. macOS may ask permission the first time — choose Always Allow.";
+  if (kind === "secret-service") return "Linux Secret Service (secret-tool / GNOME Keyring or KWallet). If it is unavailable, install libsecret-tools and unlock your keyring, or reconnect Instagram once.";
+  return "No OS credential store is supported on this platform — tokens stay in config.json (0600, owner-only).";
+}
+
 // PowerShell reads the secret from stdin (never argv), prints one line.
 // Add-Type loads System.Security (DPAPI) in Windows PowerShell 5.1,
 // which ships with every supported Windows. -EncodedCommand is NOT

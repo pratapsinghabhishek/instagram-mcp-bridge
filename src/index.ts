@@ -19,6 +19,7 @@
  *   --dry-run     force dry-run mode (no real Instagram call)
  *   --http        Streamable HTTP mode instead of stdio
  *   --port N      HTTP port (default from MCP_HTTP_PORT / 8788)
+ *   --relay       headless web-AI relay poll loop only (auto-start)
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -32,6 +33,7 @@ import { startConnect } from "./connect.js";
 import { buildStatusText } from "./status.js";
 import { runSetupWizard } from "./setup.js";
 import { startGui } from "./gui.js";
+import { getSharedRelay, RELAY_MCP_INSTRUCTIONS } from "./relay.js";
 
 const args = process.argv.slice(2);
 const isHttp = args.includes("--http");
@@ -75,6 +77,7 @@ Usage:
   node dist/index.js --connect        one-click Connect Instagram (team/testers now, public after Meta App Review)
   node dist/index.js --wake           tiny wake listener for auto-start / remote AI
   node dist/index.js --gui            open the dashboard in your browser (also on double-click)
+  node dist/index.js --relay          web-AI relay only, headless (for auto-start; enable web access in the dashboard first)
   node dist/index.js --status         terminal status + next steps (for tech users)
   node dist/index.js --store-tokens   move plain-text tokens into the OS credential store (verified, reversible by reconnecting)
   node dist/index.js --help           this help
@@ -142,6 +145,38 @@ if (args.includes("--setup")) {
   setInterval(() => {}, 1 << 30); // park; see --connect note above
 }
 
+if (args.includes("--relay")) {
+  // Headless web-AI relay: poll loop only, no GUI, no stdio MCP.
+  // Auto-start invokes this at login when web access is enabled
+  // (see src/startup.ts — wake + relay entries):
+  //   Windows: "<bridge.exe>" --relay   (HKCU Run, user hive)
+  //   macOS:   LaunchAgent ProgramArguments [<bridge>, --relay]
+  //   Linux:   autostart Exec=<bridge> --relay
+  // If web access is not enabled yet, print why and exit 0 (clean
+  // exit, so an auto-start entry installed early is harmless; it
+  // starts working at the next login after the user enables web
+  // access in the dashboard, and enabling in the dashboard starts
+  // the loop immediately in that process). Auto-start entries must
+  // NOT force-restart on clean exit, or this would respawn-loop.
+  const relay = getSharedRelay();
+  const st = relay.status();
+  if (!st.enabled) {
+    console.log("[instagram-mcp-bridge] Web AI access is OFF, so the relay has nothing to do. Open the dashboard (double-click the bridge), turn on Web AI access under Connect your AI, and the relay will start. Exiting.");
+    process.exit(0);
+  }
+  if (!relay.startIfEnabled()) {
+    console.error(`[instagram-mcp-bridge] Web relay could not start: ${relay.status().lastError ?? "unknown error"}`);
+    process.exit(1);
+  }
+  console.log(`[instagram-mcp-bridge] Web AI relay running. Server URL: ${relay.status().mcpUrl ?? ""}`);
+  console.log("Keep this PC on while a web AI posts. Stop with Ctrl+C.");
+  const shutdown = () => { relay.stop(); process.exit(0); };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  parked = true;
+  setInterval(() => {}, 1 << 30); // park; poll loop owns the process
+}
+
 if (args.includes("--wake")) {
   startWakeHelper({ port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined });
   parked = true;
@@ -182,7 +217,10 @@ function poke(): void {
   armIdleTimer();
 }
 
-const server = new McpServer({ name: "instagram-posting-bridge", version: "1.0.0" });
+const server = new McpServer(
+  { name: "instagram-posting-bridge", version: "1.0.0" },
+  { instructions: RELAY_MCP_INSTRUCTIONS },
+);
 registerTools(server, { poke });
 
 async function main(): Promise<void> {

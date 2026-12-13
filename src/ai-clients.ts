@@ -209,7 +209,11 @@ const CLIENTS: ClientDef[] = [
 /* ---------------- helpers ---------------- */
 
 function whichDefault(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
-  const dirs = (env.PATH ?? "").split(platform === "win32" ? ";" : ":").filter(Boolean);
+  // Windows env vars are case-insensitive (PATH vs Path) and PATH
+  // entries are sometimes quoted — handle both so detection works
+  // when the install folder contains spaces.
+  const rawPath = env.PATH ?? env.Path ?? env.path ?? "";
+  const dirs = rawPath.split(platform === "win32" ? ";" : ":").map((d) => d.trim().replace(/^"|"$/g, "")).filter(Boolean);
   const exts = platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
   for (const dir of dirs) {
     for (const ext of exts) {

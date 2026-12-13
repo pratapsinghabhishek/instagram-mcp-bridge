@@ -42,7 +42,7 @@ import { createServer, type Server } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { bridgeDir, config } from "./config.js";
+import { configDir, config } from "./config.js";
 import { upsertEnvFile } from "./env-file.js";
 import { upsertAccount } from "./connect.js";
 import { migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
@@ -582,8 +582,8 @@ export async function completeSetup(
 ): Promise<CompleteSetupResult> {
   const fetchFn = opts.fetchFn ?? fetch;
   const apiVersion = opts.apiVersion ?? config.igApiVersion;
-  const envPath = opts.envPath ?? join(bridgeDir(), ".env");
-  const configPath = opts.configPath ?? join(bridgeDir(), "config.json");
+  const envPath = opts.envPath ?? join(configDir(), ".env");
+  const configPath = opts.configPath ?? join(configDir(), "config.json");
   const usingDefaultPaths = !opts.envPath && !opts.configPath;
   const log = input.log ?? (() => {});
   let token = input.token.trim();
