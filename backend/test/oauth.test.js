@@ -114,6 +114,10 @@ test("callback page embeds the result once and escapes script-breaking input", (
   // The page POSTs username + absolute expiry to the local listener.
   assert.ok(html.includes("igUsername"));
   assert.ok(html.includes("expiresAt"));
+  // PNA-safe delivery: simple text/plain request + loopback target.
+  assert.ok(html.includes("text/plain;charset=UTF-8"));
+  assert.ok(html.includes("targetAddressSpace: 'loopback'"));
+  assert.ok(!html.includes("'Content-Type': 'application/json'"));
 });
 
 test("runOAuthExchange: no expiry from Meta -> expiresAt is null", async () => {
@@ -191,6 +195,8 @@ test("callback error page: friendly HTML, error delivery POST, escaped message",
   assert.ok(html.includes("meta_exchange_failed"));
   assert.ok(html.includes("http://127.0.0.1:8791/oauth-result"));
   assert.ok(!html.includes('{"error"'), "no raw JSON error body");
+  assert.ok(html.includes("text/plain;charset=UTF-8"));
+  assert.ok(html.includes("targetAddressSpace: 'loopback'"));
   // Without a verified returnTo there is no delivery attempt.
   const plain = renderCallbackErrorPage({ message: "Expired." });
   assert.ok(plain.includes("Expired."));

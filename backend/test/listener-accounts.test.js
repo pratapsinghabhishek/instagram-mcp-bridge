@@ -315,3 +315,20 @@ test("oversized body: 413 and nothing is written", async () => {
     await l.stop();
   }
 });
+
+test("PNA preflight: OPTIONS answered with Access-Control-Allow-Private-Network", async () => {
+  const l = await startListener({});
+  try {
+    const res = await fetch(`http://127.0.0.1:${l.port}/oauth-result`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://ig-bridge-backend.onrender.com",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Private-Network": "true",
+      },
+    });
+    assert.equal(res.status, 204);
+    assert.equal(res.headers.get("access-control-allow-private-network"), "true");
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  } finally { await l.stop(); }
+});

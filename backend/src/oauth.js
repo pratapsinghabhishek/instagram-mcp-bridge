@@ -288,7 +288,14 @@ window.__OAUTH_RESULT__ = ${safePayload};
   var status = document.getElementById('status');
   fetch(${JSON.stringify(returnTo).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")}, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // text/plain keeps this a CORS-simple request (no JSON preflight);
+    // the listener parses the body as JSON regardless of content type
+    // and still verifies the deliveryToken. targetAddressSpace tells
+    // Chrome this public page intentionally targets loopback
+    // (Private Network Access); the listener answers its preflight
+    // with Access-Control-Allow-Private-Network: true.
+    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+    targetAddressSpace: 'loopback',
     body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn, expiresAt: result.expiresAt ?? null })
   }).then(function (r) {
     if (!r.ok) throw new Error('installer answered ' + r.status);
@@ -348,7 +355,8 @@ export function renderCallbackErrorPage({ title = "Instagram connection did not 
   if (!payload || !target) return;
   fetch(target, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+    targetAddressSpace: 'loopback',
     body: JSON.stringify(payload)
   }).catch(function () { /* dashboard timeout remains the fallback */ });
 })();

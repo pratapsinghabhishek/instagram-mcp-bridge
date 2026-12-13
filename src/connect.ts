@@ -162,6 +162,14 @@ export function startConnect(opts: ConnectOptions = {}): Server {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type");
     res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+    // Chrome Private Network Access: the backend callback page is a
+    // public https origin POSTing to this loopback listener, so its
+    // preflight carries Access-Control-Request-Private-Network: true
+    // and is blocked unless we answer with this header (live failure
+    // 2026-12-13: token obtained, delivery blocked, copy-token
+    // fallback shown). Safe here: the one-time deliveryToken in the
+    // body is still verified before anything is saved.
+    res.setHeader("Access-Control-Allow-Private-Network", "true");
     if (req.method === "OPTIONS") return res.writeHead(204).end();
     if (req.method === "GET" && url.pathname === "/status") {
       res.writeHead(200, { "Content-Type": "application/json" });

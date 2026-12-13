@@ -219,6 +219,10 @@ const server = createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
+  // Chrome Private Network Access: public https callback page ->
+  // loopback listener preflight needs this header or delivery is
+  // blocked. Safe: deliveryToken in body still verified first.
+  res.setHeader("Access-Control-Allow-Private-Network", "true");
   if (req.method === "OPTIONS") return res.writeHead(204).end();
   if (req.method === "GET" && url.pathname === "/status") {
     res.writeHead(200, { "Content-Type": "application/json" });

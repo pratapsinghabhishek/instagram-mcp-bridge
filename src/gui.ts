@@ -580,7 +580,7 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 <div id="oauthPickBox"></div>
 <button id="connectBtn" onclick="doConnect()">Connect with my app</button>
 <div class="msg" id="connectMsg"></div>
-<details style="margin-top:16px"><summary class="hint" style="cursor:pointer">Advanced: paste a token instead</summary>
+<details id="tokenPasteDetails" style="margin-top:16px"><summary class="hint" style="cursor:pointer">Advanced: paste a token instead</summary>
 <p class="hint">Only if Connect does not work: generate a token in <a href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noopener">Graph API Explorer</a>, tick all 5 permissions (instagram_basic, instagram_content_publish, instagram_manage_insights, pages_read_engagement, pages_show_list), approve your Page + Instagram account, and paste the token here.</p>
 <label>Access token <span class="hint">(stays hidden)</span></label>
 <input type="password" id="token" autocomplete="off" placeholder="Paste your token">
@@ -681,10 +681,15 @@ if(s.j.state==='waiting'||s.j.state==='starting')return;
 oneClickReset();
 if(s.j.state==='done'){msg.className='msg ok';
 msg.textContent='✅ @'+s.j.result.username+' connected'+(s.j.result.reconnected?' (token updated)':'')+'! Now connect your AI, or run a test below.';load();}
-else if(s.j.state==='cancelled'){msg.className='msg';msg.textContent='Cancelled — nothing was saved.';}
-else{msg.className='msg err';msg.textContent='❌ '+(s.j.error||'Connection failed');}},2000);}
+else if(s.j.state==='cancelled'){msg.className='msg';msg.innerHTML=cancelledMsg();}
+else{msg.className='msg err';msg.innerHTML='❌ '+esc(s.j.error||'Connection failed')+
+' Already have a token from the Facebook tab? <button class="ghost" onclick="showTokenPaste()">Paste a token instead</button>';}},2000);}
+function showTokenPaste(){const d=document.getElementById('tokenPasteDetails');if(d)d.open=true;
+const el=document.getElementById('token');if(el){el.scrollIntoView({behavior:'smooth',block:'center'});el.focus();}}
+function cancelledMsg(){return 'Cancelled — nothing was saved. You can close the Facebook tab. '+
+'Already have a token from the Facebook tab? <button class="ghost" onclick="showTokenPaste()">Paste a token instead</button>';}
 async function cancelOneClick(){await api('/api/connect/cancel',{});oneClickReset();
-const msg=document.getElementById('oneClickMsg');msg.className='msg';msg.textContent='Cancelled — nothing was saved. You can close the Facebook tab.';}
+const msg=document.getElementById('oneClickMsg');msg.className='msg';msg.innerHTML=cancelledMsg();}
 async function toggleStartup(){const mode=state.startupMode==='auto_start'?'on_demand':'auto_start';
 if(!confirm(mode==='auto_start'?'Turn on auto-start? A small helper will run at login.':'Turn off auto-start? Nothing will run at login.'))return;
 const{j}=await api('/api/startup',{mode,confirm:true});if(!j.ok)alert(j.error||'Failed');load();}

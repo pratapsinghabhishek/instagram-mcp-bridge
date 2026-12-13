@@ -73,6 +73,10 @@ test("dashboard needs session token; API rejects wrong token and bad origin", as
     assert.match(html, /Use your own Meta App/);
     assert.ok(html.indexOf('id="connectCard"') < html.indexOf('id="setupCard"'), "one-click card is primary, BYOA secondary");
     assert.match(html, /Post a reel/);
+    // After Cancel/error, token paste is one click away (opens + focuses).
+    assert.ok(html.includes('id="tokenPasteDetails"'));
+    assert.ok(html.includes("showTokenPaste()"));
+    assert.match(html, /Paste a token instead/);
     assert.ok(!html.includes("cdn") && !/src="https?:/.test(html), "no external assets");
     const bad = await call("/api/status", undefined, "wrong-token-wrong-token-wrong-token-0000");
     assert.equal(bad.status, 401);
@@ -243,6 +247,21 @@ test("one-click connect: auth required, success saves account, token never retur
       const again = await call("/api/connect/start", {});
       assert.equal(again.status, 400);
 
+      // Chrome Private Network Access preflight (public https callback
+      // page -> loopback listener) must be answered with the PNA header,
+      // or token delivery is blocked (live failure 2026-12-13).
+      const preflight = await fetch(returnTo, {
+        method: "OPTIONS",
+        headers: {
+          Origin: "https://ig-bridge-backend.onrender.com",
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Private-Network": "true",
+        },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("access-control-allow-private-network"), "true");
+      assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+
       // Forged delivery does not fail the real flow.
       const forged = await fetch(returnTo, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -252,7 +271,7 @@ test("one-click connect: auth required, success saves account, token never retur
       assert.equal((await call("/api/connect/status")).j.state, "waiting");
 
       const delivered = await fetch(returnTo, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "text/plain;charset=UTF-8" },
         body: JSON.stringify({
           deliveryToken, igUserId: "17840099", igUsername: "oneclick.user",
           accessToken: "ONE_CLICK_TOKEN", expiresAt: Date.now() + 60 * 86400_000,
