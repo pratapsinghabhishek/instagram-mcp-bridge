@@ -9,6 +9,7 @@
  *   GET  /                         endpoint index (JSON)
  *   GET  /oauth/instagram/start    begin one-click Instagram OAuth
  *   GET  /oauth/instagram/callback Meta redirects here with ?code&state
+ *   POST /oauth/instagram/result   bridge polls for the connect result
  *   POST /media/ticket             trade a delivery token for an upload ticket
  *   PUT  /media/upload             temp-upload a video/image (ticket required)
  *   GET  /media/:id                serve a temp file (local storage only)
@@ -16,7 +17,11 @@
  *   POST /stats/download           anonymous installer-download count
  *   GET  /stats/downloads          public aggregate download totals
  *
- * What it NEVER does: store an Instagram access token, log a token, accept
+ * Token rule: an Instagram token rests in process memory only between
+ * the Meta callback and the bridge's one-time pickup (<=10 min, hash-
+ * keyed, deleted on fetch — see pending-results.js). It is NEVER
+ * written to the database or disk and NEVER logged.
+ * What it NEVER does: log a token, accept
  * a non-loopback OAuth return URL, or serve a file type outside mp4/mov/
  * jpg/png/webp. See backend/README.md for the full contract.
  *
@@ -42,6 +47,7 @@ import {
 } from "./dbAdapter.js";
 import { randomToken, hashToken, hashEquals, scrub, isLoopbackUrl, securityHeaders, RateLimiter } from "./security.js";
 import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES } from "./oauth.js";
+import { PendingResults } from "./pending-results.js";
 import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, refreshUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
 import { createStorageFromEnv } from "./storage.js";
 
@@ -140,12 +146,13 @@ function clientIp(req) {
 // fake Meta server, without touching the real one.
 // ---------------------------------------------------------------------------
 
-export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
+export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingResults = new PendingResults() } = {}) {
   const limiter = new RateLimiter();
   const limits = {
     oauthStart: { capacity: 30, refill: 30 / 3600 }, // 30/hour per IP
     oauthCallback: { capacity: 60, refill: 60 / 3600 },
     ticket: { capacity: 20, refill: 20 / 3600 },
+    resultPoll: { capacity: 30, refill: 1 }, // bridge polls every ~2s = 30/min
     upload: { capacity: 10, refill: 10 / 3600 }, // 10 uploads/hour per IP
     download: { capacity: 60, refill: 60 / 3600 },
     general: { capacity: 120, refill: 120 / 60 }, // 120/min per IP
@@ -169,6 +176,12 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
    * dashboard stops waiting immediately.
    */
   function sendCallbackError(req, res, status, { code, title, message, returnTo = null, deliveryToken = null }) {
+    // Polling delivery: a verified failure is also left for the bridge
+    // to pick up, so its dashboard stops waiting even when the browser
+    // blocks the callback page's loopback POST (Private Network Access).
+    if (returnTo && deliveryToken) {
+      pendingResults.put(deliveryToken, { status: "error", error: code, message });
+    }
     const accept = String(req.headers.accept || "");
     if (accept.includes("application/json") && !accept.includes("text/html")) {
       return sendJson(res, status, { error: code, message });
@@ -196,6 +209,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
             "GET /health",
             "GET /oauth/instagram/start?return_to=http://127.0.0.1:8791/oauth-result",
             "GET /oauth/instagram/callback",
+            "POST /oauth/instagram/result",
             "POST /media/ticket",
             "POST /media/ticket/refresh",
             "PUT /media/upload",
@@ -318,8 +332,47 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
           });
         }
         await completeOAuthState(db, row.state, result.igUserId);
+        // Polling delivery: leave the result in memory (hash-keyed,
+        // 10-min TTL, one-time pickup) for the bridge to fetch over
+        // HTTPS. The callback page's loopback POST stays as fast path.
+        pendingResults.put(deliveryToken, {
+          status: "ready",
+          result: {
+            igUserId: result.igUserId,
+            igUsername: result.igUsername,
+            accessToken: result.accessToken,
+            expiresIn: result.expiresIn,
+            expiresAt: result.expiresAt,
+          },
+        });
         logger("INFO", "oauth success", { ig: result.igUsername || result.igUserId });
         return sendHtml(res, 200, renderCallbackPage({ result, returnTo: row.return_to, deliveryToken }));
+      }
+
+      // --- Connect result pickup (polling delivery) ---------------------------
+      // The bridge polls here with its delivery token in the BODY (never
+      // the URL, so it stays out of logs/history). One-time: a ready/error
+      // answer deletes the server copy. {discard:true} deletes without
+      // returning (the browser fast path already delivered).
+      if (method === "POST" && path === "/oauth/instagram/result") {
+        if (rateLimited(req, res, "resultPoll")) return;
+        let body;
+        try {
+          body = await readJsonBody(req, 16384);
+        } catch {
+          return sendJson(res, 400, { error: "invalid_json", message: "Send JSON: { delivery_token }." });
+        }
+        const token = typeof body.delivery_token === "string" ? body.delivery_token : "";
+        if (!token || token.length > 512) {
+          return sendJson(res, 400, { error: "bad_delivery_token", message: "delivery_token is required." });
+        }
+        if (body.discard === true) {
+          pendingResults.discard(token);
+          return sendJson(res, 200, { status: "discarded" });
+        }
+        const payload = pendingResults.take(token);
+        if (!payload) return sendJson(res, 200, { status: "pending" });
+        return sendJson(res, 200, payload);
       }
 
       // --- Upload ticket ------------------------------------------------------
@@ -396,7 +449,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log } = {}) {
     }
   }
 
-  return { handler, limiter };
+  return { handler, limiter, pendingResults };
 }
 
 // ---------------------------------------------------------------------------

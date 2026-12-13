@@ -15,10 +15,12 @@
  *
  * Token handling — the rule this whole file lives by:
  *   The long-lived token is exchanged here and handed to the user's own
- *   browser/installer ONCE. It is NEVER written to the database, NEVER
- *   written to a file, and NEVER logged (logs go through scrub()).
- *   The only things stored are the state row (hashes only) and, on
- *   completion, the SHA-256 hash of the IG user id.
+ *   bridge ONCE (browser fast path, or the bridge's HTTPS pickup —
+ *   see pending-results.js for the brief in-memory handoff). It is
+ *   NEVER written to the database, NEVER written to a file, and NEVER
+ *   logged (logs go through scrub()). The only things stored are the
+ *   state row (hashes only) and, on completion, the SHA-256 hash of
+ *   the IG user id.
  *
  * Endpoints (Meta, Graph API v21.0):
  *   GET  www.facebook.com/v21.0/dialog/oauth   (user authorises)
@@ -273,12 +275,16 @@ export function renderCallbackPage({ result, returnTo, deliveryToken }) {
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#111}code{background:#f0f0f0;padding:2px 6px;border-radius:4px}.ok{color:#0a7a2f}.err{color:#b00020}textarea{width:100%;height:88px;font-family:monospace}button{padding:10px 16px;font-size:15px;cursor:pointer}</style>
 </head><body>
 <h1>Instagram connected</h1>
-<p id="status">Sending the token to your installer on this PC…</p>
+<p id="status">Finishing the connection with the bridge on your PC…</p>
 <div id="fallback" hidden>
-<p class="err">The installer on this PC did not answer. Your token was <strong>not</strong> saved anywhere on our server. Copy it below and paste it into the installer's token box (or into <code>.env</code> as <code>IG_ACCESS_TOKEN</code>), then close this tab.</p>
+<p>Your browser could not hand the connection to the bridge directly — that is normal in some browsers. <strong>Go back to the bridge dashboard tab</strong>: the bridge is fetching the connection securely by itself and should show you as connected within a few seconds. You can close this tab once it does.</p>
+<p>Only if the dashboard still does not show connected after a minute, reveal the token below and paste it into the dashboard's token box (Advanced: paste a token instead), together with the Instagram account ID. Never paste the token into any chat.</p>
+<button id="reveal" type="button">Still not connected — show token</button>
+<div id="tokenbox" hidden>
 <p>Instagram user id: <code id="ig-id"></code></p>
 <textarea id="token" readonly></textarea><br><br>
 <button id="copy" type="button">Copy token</button>
+</div>
 </div>
 <p id="done" class="ok" hidden>Done — the installer has your token. You can close this tab.</p>
 <script>
@@ -302,10 +308,14 @@ window.__OAUTH_RESULT__ = ${safePayload};
     status.textContent = 'Connected as @' + (result.igUsername || result.igUserId) + '.';
     document.getElementById('done').hidden = false;
   }).catch(function () {
-    status.textContent = 'Could not reach the installer automatically.';
+    status.textContent = 'Almost done — return to the bridge dashboard.';
     document.getElementById('ig-id').textContent = result.igUserId;
     document.getElementById('token').value = result.accessToken;
     document.getElementById('fallback').hidden = false;
+    document.getElementById('reveal').addEventListener('click', function () {
+      document.getElementById('tokenbox').hidden = false;
+      document.getElementById('reveal').hidden = true;
+    });
     document.getElementById('copy').addEventListener('click', function () {
       document.getElementById('token').select();
       document.execCommand('copy');

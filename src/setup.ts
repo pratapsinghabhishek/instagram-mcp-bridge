@@ -251,7 +251,7 @@ export async function verifyAccount(
   apiVersion: string,
   igUserId: string,
   token: string,
-): Promise<{ username: string; mediaCount: number | null }> {
+): Promise<{ username: string; mediaCount: number | null; accountType: string | null }> {
   const acct = await graphGet(fetchFn, apiVersion, `/${igUserId}`, token, {
     fields: "username,account_type,media_count",
   });
@@ -260,6 +260,7 @@ export async function verifyAccount(
   return {
     username: typeof acct.username === "string" ? acct.username : igUserId,
     mediaCount: typeof acct.media_count === "number" ? acct.media_count : null,
+    accountType: typeof acct.account_type === "string" ? acct.account_type.toUpperCase() : null,
   };
 }
 
@@ -538,6 +539,15 @@ export interface CompleteSetupInput {
   token: string;
   appId?: string;
   appSecret?: string;
+  /**
+   * Optional Instagram account ID (Advanced token paste). When given,
+   * discovery via /me/accounts is skipped and the token is verified
+   * directly against this ID — needed when the Page is administered
+   * through a business portfolio and /me/accounts omits it, and no app
+   * credentials are available for the debug_token fallback. The
+   * one-click fallback page already shows this ID next to the token.
+   */
+  igUserId?: string;
   /** Index into found accounts when several Pages have Instagram accounts. */
   pickIndex?: number;
   /** Continue with the short token if the long-lived upgrade fails. */
@@ -578,6 +588,14 @@ export async function completeSetup(
   const log = input.log ?? (() => {});
   let token = input.token.trim();
   if (!token) return { ok: false, error: "No token pasted." };
+  const directIgId = input.igUserId?.trim() ?? "";
+  if (directIgId && !/^\d{5,25}$/.test(directIgId)) {
+    return {
+      ok: false,
+      error: "The Instagram account ID must be numbers only (for example 17840000000000000). " +
+        "Copy it exactly as shown, or leave the field empty and let the bridge find the account itself. Nothing was saved.",
+    };
+  }
   let expiresAt: number | null = input.preUpgradedExpiresAt ?? null;
   let upgraded = expiresAt !== null;
 
@@ -602,30 +620,44 @@ export async function completeSetup(
 
   try {
     log("Checking with Meta (read-only)…");
-    const found = await findInstagramAccounts(
-      fetchFn, apiVersion, token,
-      input.appId?.trim() && input.appSecret?.trim()
-        ? { appId: input.appId.trim(), appSecret: input.appSecret.trim() }
-        : undefined,
-    );
-    if (found.length === 0) {
-      throw new Error(
-        "No Instagram account was found on your Facebook Pages. Fixes: (1) Instagram must be Business/Creator, " +
-        "(2) it must be linked to a Facebook Page you manage, (3) when generating the token, allow that Page + " +
-        "Instagram account in the approval screen. Then generate a fresh token.",
+    let chosen: FoundAccount;
+    if (directIgId) {
+      // Direct verify: the user supplied the ID (e.g. from the
+      // one-click fallback page), so no Page discovery is needed.
+      chosen = { igUserId: directIgId, username: directIgId, pageName: "(Instagram account ID you entered)" };
+    } else {
+      const found = await findInstagramAccounts(
+        fetchFn, apiVersion, token,
+        input.appId?.trim() && input.appSecret?.trim()
+          ? { appId: input.appId.trim(), appSecret: input.appSecret.trim() }
+          : undefined,
       );
-    }
-    let chosen = found[0];
-    if (found.length > 1) {
-      let idx = input.pickIndex;
-      if (idx === undefined && input.chooseAccount) idx = (await input.chooseAccount(found)) ?? undefined;
-      if (idx === undefined) return { ok: false, needsChoice: true, choices: found, error: "More than one Instagram account found — pick one." };
-      if (!Number.isInteger(idx) || idx < 0 || idx >= found.length) {
-        throw new Error(`That choice is not a number between 1 and ${found.length}. Nothing saved — try again.`);
+      if (found.length === 0) {
+        throw new Error(
+          "No Instagram account was found on your Facebook Pages. Fixes: (1) Instagram must be Business/Creator, " +
+          "(2) it must be linked to a Facebook Page you manage, (3) when generating the token, allow that Page + " +
+          "Instagram account in the approval screen. If the Facebook tab showed your Instagram account ID next " +
+          "to the token, paste that ID in the Instagram account ID field and try again. Then generate a fresh token.",
+        );
       }
-      chosen = found[idx];
+      chosen = found[0];
+      if (found.length > 1) {
+        let idx = input.pickIndex;
+        if (idx === undefined && input.chooseAccount) idx = (await input.chooseAccount(found)) ?? undefined;
+        if (idx === undefined) return { ok: false, needsChoice: true, choices: found, error: "More than one Instagram account found — pick one." };
+        if (!Number.isInteger(idx) || idx < 0 || idx >= found.length) {
+          throw new Error(`That choice is not a number between 1 and ${found.length}. Nothing saved — try again.`);
+        }
+        chosen = found[idx];
+      }
     }
     const verified = await verifyAccount(fetchFn, apiVersion, chosen.igUserId, token);
+    if (verified.accountType && !["BUSINESS", "CREATOR", "MEDIA_CREATOR"].includes(verified.accountType)) {
+      throw new Error(
+        "That Instagram account is not Business or Creator, so Meta will not let the bridge post to it. " +
+        "In the Instagram app: Settings -> Account type and tools -> Switch to professional account, then try again. Nothing was saved.",
+      );
+    }
     log(`Verified: @${verified.username}${verified.mediaCount !== null ? ` (${verified.mediaCount} posts)` : ""} — read access works.`);
     const saved = upsertAccount(
       { envPath, configPath },
@@ -733,6 +765,9 @@ export async function runSetupWizard(opts: SetupOptions = {}): Promise<SetupResu
   log("(developers.facebook.com/tools/explorer), select your app, tick");
   log(`ALL of: ${SETUP_PERMISSIONS.join(", ")},`);
   log("approve your Page + Instagram account, and copy the token.");
+  log("If the Facebook tab already showed a token AND an Instagram");
+  log("account ID, paste both below — the ID lets the bridge verify");
+  log("directly, even if your Page is hidden inside a business portfolio.");
   log("");
   for (let attempt = 1; ; attempt++) {
     const pasted = (await io.question("Paste the access token (hidden as you type/paste): ", { masked: true })).trim();
@@ -744,9 +779,12 @@ export async function runSetupWizard(opts: SetupOptions = {}): Promise<SetupResu
     const appSecret = appId
       ? (await io.question("App Secret (hidden, used once, never saved): ", { masked: true })).trim()
       : "";
+    const igUserId = (await io.question(
+      "Instagram account ID (optional — only if the Facebook tab showed one; Enter to skip): ",
+    )).trim();
     const r = await completeSetup(
       {
-        token: pasted, appId, appSecret, log, chooseAccount,
+        token: pasted, appId, appSecret, igUserId: igUserId || undefined, log, chooseAccount,
         confirmContinueAfterUpgradeError: async () => {
           const cont = await io.question("Continue with the original token anyway? [y/N]: ");
           return cont.trim().toLowerCase() === "y";

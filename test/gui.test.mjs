@@ -75,6 +75,8 @@ test("dashboard needs session token; API rejects wrong token and bad origin", as
     assert.match(html, /Post a reel/);
     // After Cancel/error, token paste is one click away (opens + focuses).
     assert.ok(html.includes('id="tokenPasteDetails"'));
+    assert.ok(html.includes('id="igUserId"'), "advanced paste has optional Instagram account ID field");
+    assert.match(html, /Instagram account ID/);
     assert.ok(html.includes("showTokenPaste()"));
     assert.match(html, /Paste a token instead/);
     assert.ok(!html.includes("cdn") && !/src="https?:/.test(html), "no external assets");
@@ -99,6 +101,16 @@ test("status + config copy data, setup verify-save, token never returned", async
     const cfg = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
     assert.equal(cfg.accounts[0].username, "creator.one");
     assert.ok(!readFileSync(join(home, ".env"), "utf8").includes("LONG_TOKEN"));
+    // Advanced paste with Instagram account ID, no app credentials:
+    // verifies directly against the ID (portfolio-Page fallback).
+    const direct = await call("/api/setup", { token: "FALLBACK_TOKEN", igUserId: "17840001" });
+    assert.equal(direct.j.ok, true);
+    assert.equal(direct.j.username, "creator.one");
+    assert.ok(!JSON.stringify(direct.j).includes("FALLBACK_TOKEN"));
+    // Non-numeric ID is refused with a plain fix.
+    const badId = await call("/api/setup", { token: "FALLBACK_TOKEN", igUserId: "@creator.one" });
+    assert.equal(badId.status, 400);
+    assert.match(badId.j.error, /numbers only/);
   });
 });
 

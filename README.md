@@ -380,9 +380,13 @@ See **backend/README.md** for the full contract.
   Meta dialog → `GET /oauth/instagram/callback` exchanges the code for
   a short token, then a 60-day long-lived token, resolves the IG
   account, and delivers the token to the local installer on the user's
-  PC (loopback only). The token is **never stored** in the database
-  and never logged — the test suite proves it appears nowhere in the
-  DB file or logs.
+  PC. Delivery is belt-and-braces: the callback page tries a loopback
+  POST from the user's browser (blocked by Private Network Access in
+  some browsers), and the bridge polls `POST /oauth/instagram/result`
+  over HTTPS to pick the result up itself. For that pickup the token
+  rests in backend **process memory only** — hash-keyed by the
+  delivery token, one-time retrieval, deleted on fetch, 10-minute
+  hard TTL, never in the database or on disk, never logged.
 - **Temp media URLs:** ticket-gated `PUT /media/upload` (100 MB max,
   mp4/mov/jpg/png/webp by magic bytes), returns a public URL for the
   Graph API, auto-deletes after 24h (or right after posting). Storage

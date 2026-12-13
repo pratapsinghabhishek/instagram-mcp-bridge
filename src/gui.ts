@@ -381,6 +381,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       const r = await completeSetup(
         {
           token: String(body.token ?? ""),
+          igUserId: body.igUserId ? String(body.igUserId) : undefined,
           appId: body.appId ? String(body.appId) : undefined,
           appSecret: body.appSecret ? String(body.appSecret) : undefined,
           pickIndex: typeof body.pickIndex === "number" ? body.pickIndex : undefined,
@@ -549,7 +550,7 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 
 <section class="card" id="connectCard"><h2>Connect Instagram</h2>
 <p class="sub">One click: approve your Page and Instagram account on Facebook, and you are connected. No Meta App to create, no token to copy.</p>
-<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Facebook says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a Business or Creator account linked to a Facebook Page you manage. Your token is saved only on this PC — never paste it into any chat.</p>
+<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Facebook says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a Business or Creator account linked to a Facebook Page you manage. Your token passes through our server only for the few seconds it takes to reach this PC, is never stored there, and is saved only on this PC — never paste it into any chat.</p>
 <div class="row"><button id="oneClickBtn" onclick="doOneClick()">Connect Instagram</button>
 <button class="ghost" id="oneClickCancel" onclick="cancelOneClick()" style="display:none">Cancel</button></div>
 <div class="msg" id="oneClickMsg"></div>
@@ -581,9 +582,11 @@ dialog{background:#1a1a22;color:#f2f2f5;border:1px solid #38384a;border-radius:1
 <button id="connectBtn" onclick="doConnect()">Connect with my app</button>
 <div class="msg" id="connectMsg"></div>
 <details id="tokenPasteDetails" style="margin-top:16px"><summary class="hint" style="cursor:pointer">Advanced: paste a token instead</summary>
-<p class="hint">Only if Connect does not work: generate a token in <a href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noopener">Graph API Explorer</a>, tick all 5 permissions (instagram_basic, instagram_content_publish, instagram_manage_insights, pages_read_engagement, pages_show_list), approve your Page + Instagram account, and paste the token here.</p>
+<p class="hint">Only if Connect does not work: generate a token in <a href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noopener">Graph API Explorer</a>, tick all 5 permissions (instagram_basic, instagram_content_publish, instagram_manage_insights, pages_read_engagement, pages_show_list), approve your Page + Instagram account, and paste the token here. If the Facebook tab already showed a token and an Instagram account ID, paste both below.</p>
 <label>Access token <span class="hint">(stays hidden)</span></label>
 <input type="password" id="token" autocomplete="off" placeholder="Paste your token">
+<label>Instagram account ID <span class="hint">(optional — paste it if the Facebook tab showed one)</span></label>
+<input type="text" id="igUserId" autocomplete="off" inputmode="numeric" placeholder="e.g. 17840000000000000">
 <label>App ID <span class="hint">(optional — for a token that lasts about 60 days)</span></label>
 <input type="text" id="appId" autocomplete="off">
 <label>App Secret <span class="hint">(optional — used once, never saved)</span></label>
@@ -695,12 +698,13 @@ if(!confirm(mode==='auto_start'?'Turn on auto-start? A small helper will run at 
 const{j}=await api('/api/startup',{mode,confirm:true});if(!j.ok)alert(j.error||'Failed');load();}
 async function doSetup(){const msg=document.getElementById('setupMsg');const btn=document.getElementById('setupBtn');
 btn.disabled=true;msg.className='msg';msg.textContent='Checking with Meta (read-only)…';
-const body={token:document.getElementById('token').value,appId:document.getElementById('appId').value,
+const body={token:document.getElementById('token').value,igUserId:document.getElementById('igUserId').value,
+appId:document.getElementById('appId').value,
 appSecret:document.getElementById('appSecret').value,allowUpgradeFailure};
 if(pickIndex!==null)body.pickIndex=pickIndex;
 const{j}=await api('/api/setup',body);btn.disabled=false;
 if(j.ok){msg.className='msg ok';msg.textContent='✅ @'+j.username+' connected'+(j.reconnected?' (token updated)':'')+'! Now connect your AI, or run a test below.';
-document.getElementById('token').value='';document.getElementById('appSecret').value='';pickIndex=null;allowUpgradeFailure=false;load();return;}
+document.getElementById('token').value='';document.getElementById('igUserId').value='';document.getElementById('appSecret').value='';pickIndex=null;allowUpgradeFailure=false;load();return;}
 if(j.needsChoice){msg.className='msg';msg.textContent='More than one account was found — which one should be used?';
 document.getElementById('pickBox').innerHTML=j.choices.map((c,i)=>'<label style="font-weight:400"><input type="radio" name="pick" value="'+i+'"> @'+esc(c.username)+' (Page: '+esc(c.pageName)+')</label>').join('');
 document.querySelectorAll('input[name=pick]').forEach(r=>r.onchange=()=>{pickIndex=Number(r.value);doSetup();});return;}

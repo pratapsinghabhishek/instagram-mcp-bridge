@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runSetupWizard, explainGraphError, SETUP_PERMISSIONS, findInstagramAccounts } from "../dist/setup.js";
+import { runSetupWizard, completeSetup, explainGraphError, SETUP_PERMISSIONS, findInstagramAccounts } from "../dist/setup.js";
 
 function fakeIO(answers) {
   const queue = [...answers];
@@ -64,7 +64,7 @@ function tmpPaths() {
 }
 
 test("wizard happy path: paste token + app id/secret -> long-lived, verified, saved, live", async () => {
-  const io = fakeIO(["", "", "m", "SHORT_TOKEN", "12345", "APP_SECRET"]);
+  const io = fakeIO(["", "", "m", "SHORT_TOKEN", "12345", "APP_SECRET", ""]);
   const { fetchFn } = fakeMeta();
   const paths = tmpPaths();
   const r = await runSetupWizard({ io, fetchFn, ...paths });
@@ -91,7 +91,7 @@ test("wizard happy path: paste token + app id/secret -> long-lived, verified, sa
 });
 
 test("wizard without app id: uses pasted token as-is, warns about expiry", async () => {
-  const io = fakeIO(["", "", "m", "PASTED_TOKEN", ""]);
+  const io = fakeIO(["", "", "m", "PASTED_TOKEN", "", ""]);
   const { fetchFn } = fakeMeta();
   const paths = tmpPaths();
   const r = await runSetupWizard({ io, fetchFn, ...paths });
@@ -103,7 +103,7 @@ test("wizard without app id: uses pasted token as-is, warns about expiry", async
 });
 
 test("expired token: plain fix shown, nothing saved, retry with fresh token works", async () => {
-  const io = fakeIO(["", "", "m", "SHORT_TOKEN", "", "y", "FRESH_TOKEN", ""]);
+  const io = fakeIO(["", "", "m", "SHORT_TOKEN", "", "", "y", "FRESH_TOKEN", "", ""]);
   const { fetchFn } = fakeMeta({ failFirstToken: true });
   const paths = tmpPaths();
   const r = await runSetupWizard({ io, fetchFn, ...paths });
@@ -115,7 +115,7 @@ test("expired token: plain fix shown, nothing saved, retry with fresh token work
 });
 
 test("no IG account on Pages: Page-link fix, nothing saved, user can stop", async () => {
-  const io = fakeIO(["", "", "m", "SOME_TOKEN", "", "n"]);
+  const io = fakeIO(["", "", "m", "SOME_TOKEN", "", "", "n"]);
   const { fetchFn } = fakeMeta({ pages: [{ name: "Lonely Page" }] });
   const paths = tmpPaths();
   const r = await runSetupWizard({ io, fetchFn, ...paths });
@@ -129,7 +129,7 @@ test("multiple accounts: user picks, only that one saved", async () => {
     { name: "Page A", instagram_business_account: { id: "17840001", username: "creator.one" } },
     { name: "Page B", instagram_business_account: { id: "17840002", username: "creator.two" } },
   ];
-  const io = fakeIO(["", "", "m", "TOK", "", "2"]);
+  const io = fakeIO(["", "", "m", "TOK", "", "", "2"]);
   const { fetchFn } = fakeMeta({ pages });
   const paths = tmpPaths();
   const r = await runSetupWizard({ io, fetchFn, ...paths });
@@ -143,12 +143,12 @@ test("multiple accounts: user picks, only that one saved", async () => {
 test("re-run is idempotent: same account reconnects in place, other config preserved", async () => {
   const paths = tmpPaths();
   const { fetchFn } = fakeMeta();
-  await runSetupWizard({ io: fakeIO(["", "", "m", "TOK1", ""]), fetchFn, ...paths });
+  await runSetupWizard({ io: fakeIO(["", "", "m", "TOK1", "", ""]), fetchFn, ...paths });
   const cfg1 = JSON.parse(readFileSync(paths.configPath, "utf8"));
   cfg1.startup_mode = "auto_start";
   const { writeFileSync } = await import("node:fs");
   writeFileSync(paths.configPath, JSON.stringify(cfg1));
-  const r2 = await runSetupWizard({ io: fakeIO(["", "", "m", "TOK2", ""]), fetchFn, ...paths });
+  const r2 = await runSetupWizard({ io: fakeIO(["", "", "m", "TOK2", "", ""]), fetchFn, ...paths });
   assert.equal(r2.ok, true);
   assert.equal(r2.reconnected, true);
   const cfg2 = JSON.parse(readFileSync(paths.configPath, "utf8"));
@@ -240,4 +240,48 @@ test("findInstagramAccounts falls back to debug_token granular targets", async (
   // Without app credentials there is no debug_token fallback (manual paste).
   const none = await findInstagramAccounts(fetchFn, "v21.0", "USER_TOKEN");
   assert.equal(none.length, 0);
+});
+
+test("advanced paste with Instagram account ID: verifies directly, no Page discovery", async () => {
+  // Portfolio Page omitted from /me/accounts, no app credentials —
+  // the live 2026-12-13 fallback situation. ID from the fallback page.
+  const { fetchFn, calls } = fakeMeta({ pages: [] });
+  const paths = tmpPaths();
+  const io = fakeIO(["", "", "m", "FALLBACK_TOKEN", "", "17840001"]);
+  const r = await runSetupWizard({ io, fetchFn, ...paths });
+  assert.equal(r.ok, true);
+  assert.equal(r.username, "creator.one");
+  assert.ok(!calls.some((c) => c.endsWith("/me/accounts")), "discovery skipped when ID given");
+  const cfg = JSON.parse(readFileSync(paths.configPath, "utf8"));
+  assert.equal(cfg.accounts[0].ig_user_id, "17840001");
+  assert.equal(cfg.accounts[0].ig_access_token, "FALLBACK_TOKEN");
+  assert.ok(!io.lines.join("\n").includes("FALLBACK_TOKEN"));
+});
+
+test("completeSetup: non-numeric Instagram account ID rejected before any Meta call", async () => {
+  const paths = tmpPaths();
+  let called = false;
+  const r = await completeSetup(
+    { token: "SOME_TOKEN", igUserId: "@creator.one" },
+    { fetchFn: async () => { called = true; throw new Error("must not be called"); }, ...paths },
+  );
+  assert.equal(r.ok, false);
+  assert.match(r.error, /numbers only/);
+  assert.equal(called, false);
+  assert.equal(existsSync(paths.configPath), false);
+});
+
+test("completeSetup: direct ID with personal account is refused, nothing saved", async () => {
+  const paths = tmpPaths();
+  const fetchFn = async (url) => {
+    const u = new URL(url);
+    const json = (obj, status = 200) => ({ ok: status < 400, status, json: async () => obj });
+    if (u.pathname.endsWith("/17840009/media")) return json({ data: [] });
+    if (u.pathname.endsWith("/17840009")) return json({ username: "personal.one", account_type: "PERSONAL", media_count: 1 });
+    return json({ error: { message: "unknown", code: 100 } }, 404);
+  };
+  const r = await completeSetup({ token: "SOME_TOKEN", igUserId: "17840009" }, { fetchFn, ...paths });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /not Business or Creator/);
+  assert.equal(existsSync(paths.configPath), false);
 });

@@ -204,14 +204,19 @@ delete / exists`):
 - **PKCE:** not used — Facebook's server-side flow authenticates with
   the App Secret on the token exchange; PKCE is for public (mobile)
   clients that cannot hold a secret. CSRF protection is the `state`.
-- **Token handling:** never stored, never logged, never in a URL the
-  server keeps. The callback page is `Cache-Control: no-store` and the
-  state is already consumed, so the URL cannot be replayed.
+- **Token handling:** never stored long-term, never logged, never in a
+  URL the server keeps. For polling delivery the result rests in
+  process memory only (`src/pending-results.js`): keyed by
+  SHA-256(delivery token), one-time pickup via
+  `POST /oauth/instagram/result` (token in the body, never the URL),
+  deleted on fetch, 10-minute TTL, gone on restart. The callback page
+  is `Cache-Control: no-store` and the state is already consumed, so
+  the URL cannot be replayed.
 - **Loopback-only delivery:** `return_to` must be `http://127.0.0.1` /
   `localhost` / `::1`. A token can never be delivered to an attacker's
   server.
 - **Rate limits** (in-memory per-IP token buckets, reset on restart):
-  OAuth start 30/h, callback 60/h, tickets 20/h, uploads 10/h,
+  OAuth start 30/h, callback 60/h, result pickup 30/min, tickets 20/h, uploads 10/h,
   downloads 60/h, general 120/min. 429 when exceeded.
 - **Upload gating:** no ticket = no upload; tickets come only from a
   completed OAuth; 100 MB cap; magic-byte type check; auto-expiry.

@@ -49,6 +49,10 @@ export interface ConnectOptions {
   onReady?: (startUrl: string) => void;
   /** Called on listener failure or a verified delivery that could not be saved (GUI state). */
   onError?: (message: string) => void;
+  /** Result-poll interval in ms (default 2000; tests use a short one). */
+  pollIntervalMs?: number;
+  /** Disable backend result polling (direct browser POST only). */
+  disablePolling?: boolean;
 }
 
 export function deriveAccountId(username: string | null, igUserId: string): string {
@@ -157,6 +161,102 @@ export function startConnect(opts: ConnectOptions = {}): Server {
   const deliveryToken = randomBytes(32).toString("base64url");
   const usingDefaultPaths = !opts.envPath && !opts.configPath;
 
+  // --- Outcome handling, shared by both delivery channels -------------
+  // Fast path: the backend callback page POSTs to this listener from
+  // the user's browser. That is blocked by Private Network Access in
+  // some browsers (live 2026-12-13, Edge), so the bridge ALSO polls
+  // the backend over HTTPS with the delivery token and picks the
+  // result up itself. Whichever arrives first wins; the other copy
+  // is discarded server-side. `settled` makes double-save impossible.
+  let settled = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  const stopPolling = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const discardServerCopy = () => {
+    fetch(`${backend}/oauth/instagram/result`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ delivery_token: deliveryToken, discard: true }),
+    }).catch(() => { /* TTL cleans it up within 10 minutes */ });
+  };
+
+  async function handleOutcome(data: Record<string, unknown>, beforeNotify?: (out: { ok: boolean; error?: string }) => void): Promise<{ ok: boolean; error?: string }> {
+    if (settled) return { ok: true };
+    if (typeof data.error === "string" && data.error) {
+      settled = true; stopPolling(); discardServerCopy();
+      const message = String(data.message ?? "")
+        .replace(/[<> -]/g, " ")
+        .trim()
+        .slice(0, 500) ||
+        "Facebook could not finish the connection. Please click Connect Instagram and try again.";
+      log(`Instagram connection failed: ${message}`);
+      beforeNotify?.({ ok: false, error: data.error });
+      opts.onError?.(message);
+      if (!opts.stay) server.close(() => process.exit(1));
+      return { ok: false, error: data.error };
+    }
+    if (!data.igUserId || !data.accessToken) return { ok: false, error: "missing_token" };
+    settled = true; stopPolling(); discardServerCopy();
+    const added = upsertAccount(paths, {
+      igUserId: String(data.igUserId),
+      igUsername: data.igUsername ? String(data.igUsername) : null,
+      accessToken: String(data.accessToken),
+      expiresAt: data.expiresAt ?? (data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : null),
+    });
+    if (added.isFirstAccount) {
+      upsertEnvFile(paths.envPath, { IG_USER_ID: String(data.igUserId), IG_DRY_RUN: "false" });
+      log("Live mode on (IG_DRY_RUN=false in .env) — posts still need your approval each time. Set IG_DRY_RUN=true to simulate instead.");
+    }
+    log(`Saved Instagram account "${added.id}" (@${added.username}) to ${paths.configPath}${added.reconnected ? " (re-connected, token updated)" : " (new account)"}. Default account: ${added.defaultAccountId ?? "(none set)"}. Token never printed.`);
+    if (usingDefaultPaths) {
+      setForceTokenMigration(true);
+      for (const r of migratePlaintextTokens()) log(`Token storage (${r.account_id}): ${r.detail}`);
+    }
+    try {
+      const r = await fetch(`${backend}/media/ticket`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_token: deliveryToken }),
+      });
+      if (r.ok) {
+        const t = (await r.json()) as Record<string, unknown>;
+        const values: Record<string, string> = { MEDIA_UPLOAD_TICKET: String(t.upload_ticket), BRIDGE_BACKEND_URL: backend };
+        if (typeof t.refresh_token === "string" && t.refresh_token) values.MEDIA_REFRESH_TOKEN = t.refresh_token;
+        upsertEnvFile(paths.envPath, values);
+        log(values.MEDIA_REFRESH_TOKEN
+          ? "Saved upload ticket (24h, 5 uploads) + refresh credential — local-file posts will renew the ticket automatically, no daily reconnect."
+          : "Saved MEDIA_UPLOAD_TICKET (24h, 5 uploads) to .env.");
+      } else {
+        log("Could not get an upload ticket (non-fatal) — temp uploads will need a reconnect.");
+      }
+    } catch {
+      log("Backend unreachable for upload ticket (non-fatal).");
+    }
+    log("Instagram connected. You can close the browser tab.");
+    beforeNotify?.({ ok: true });
+    opts.onConnected?.({ id: added.id, username: added.username, reconnected: added.reconnected });
+    if (!opts.stay) server.close(() => process.exit(0));
+    return { ok: true };
+  }
+
+  async function pollOnce(): Promise<void> {
+    if (settled) return;
+    try {
+      const r = await fetch(`${backend}/oauth/instagram/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ delivery_token: deliveryToken }),
+      });
+      if (!r.ok) return; // backend waking up / rate limited — next tick
+      const j = (await r.json()) as Record<string, unknown>;
+      if (j.status === "ready" && j.result && typeof j.result === "object") {
+        await handleOutcome(j.result as Record<string, unknown>);
+      } else if (j.status === "error") {
+        await handleOutcome({ error: j.error, message: j.message });
+      }
+      // status "pending": approval not finished yet — keep polling.
+    } catch { /* offline / backend asleep — next tick */ }
+  }
+
   const server = createServer((req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -201,72 +301,15 @@ export function startConnect(opts: ConnectOptions = {}): Server {
           return res.end(JSON.stringify({ error: "bad_delivery_token" }));
         }
         verified = true;
-        // Verified error delivery from the backend callback page: the
-        // connection failed on Facebook/Meta's side, so end the waiting
-        // state now with the plain reason instead of timing out.
-        if (typeof data.error === "string" && data.error) {
-          const message = String(data.message ?? "")
-            .replace(/[<>\u0000-\u001f]/g, " ")
-            .trim()
-            .slice(0, 500) ||
-            "Facebook could not finish the connection. Please click Connect Instagram and try again.";
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: false, error: data.error }));
-          log(`Instagram connection failed: ${message}`);
-          opts.onError?.(message);
-          if (!opts.stay) server.close(() => process.exit(1));
-          return;
-        }
-        if (!data.igUserId || !data.accessToken) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          return res.end(JSON.stringify({ error: "missing_token" }));
-        }
-        const added = upsertAccount(paths, {
-          igUserId: String(data.igUserId),
-          igUsername: data.igUsername ? String(data.igUsername) : null,
-          accessToken: String(data.accessToken),
-          expiresAt: data.expiresAt ?? (data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : null),
-        });
-        if (added.isFirstAccount) {
-          // IG_USER_ID + live mode to .env — never the token.
-          upsertEnvFile(paths.envPath, { IG_USER_ID: String(data.igUserId), IG_DRY_RUN: "false" });
-          log("Live mode on (IG_DRY_RUN=false in .env) — posts still need your approval each time. Set IG_DRY_RUN=true to simulate instead.");
-        }
-        log(`Saved Instagram account "${added.id}" (@${added.username}) to ${paths.configPath}${added.reconnected ? " (re-connected, token updated)" : " (new account)"}. Default account: ${added.defaultAccountId ?? "(none set)"}. Token never printed.`);
-        // Move the token into the OS credential store right away
-        // (verified read-back; plain text kept only on failure).
-        // Only for the default config location — migratePlaintextTokens
-        // resolves paths through bridgeDir().
-        if (usingDefaultPaths) {
-          setForceTokenMigration(true);
-          for (const r of migratePlaintextTokens()) log(`Token storage (${r.account_id}): ${r.detail}`);
-        }
-        // Trade the delivery token for an upload ticket + refresh credential.
-        try {
-          const r = await fetch(`${backend}/media/ticket`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ delivery_token: deliveryToken }),
-          });
-          if (r.ok) {
-            const t = (await r.json()) as Record<string, unknown>;
-            const values: Record<string, string> = { MEDIA_UPLOAD_TICKET: String(t.upload_ticket), BRIDGE_BACKEND_URL: backend };
-            if (typeof t.refresh_token === "string" && t.refresh_token) values.MEDIA_REFRESH_TOKEN = t.refresh_token;
-            upsertEnvFile(paths.envPath, values);
-            log(values.MEDIA_REFRESH_TOKEN
-              ? "Saved upload ticket (24h, 5 uploads) + refresh credential — local-file posts will renew the ticket automatically, no daily reconnect."
-              : "Saved MEDIA_UPLOAD_TICKET (24h, 5 uploads) to .env.");
-          } else {
-            log("Could not get an upload ticket (non-fatal) — temp uploads will need a reconnect.");
-          }
-        } catch {
-          log("Backend unreachable for upload ticket (non-fatal).");
-        }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, account: { id: added.id, username: added.username }, reconnected: added.reconnected, default_account_id: added.defaultAccountId }));
-        log("Instagram connected. You can close the browser tab.");
-        opts.onConnected?.({ id: added.id, username: added.username, reconnected: added.reconnected });
-        if (!opts.stay) server.close(() => process.exit(0));
+        // Respond BEFORE onConnected/onError: the GUI closes this
+        // listener in those callbacks, which would kill the response.
+        let responded = false;
+        const respond = (out: { ok: boolean; error?: string }) => {
+          if (responded) return; responded = true;
+          res.writeHead(out.ok ? 200 : out.error === "missing_token" ? 400 : 200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(out));
+        };
+        respond(await handleOutcome(data, respond));
       } catch (err) {
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "invalid_json", message: err instanceof Error ? err.message : String(err) }));
@@ -277,6 +320,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
     });
   });
 
+  server.on("close", stopPolling);
   server.on("error", (err: NodeJS.ErrnoException) => {
     opts.onError?.(err.code === "EADDRINUSE"
       ? "Another connection attempt is already using the local connect port. Close it, then click Connect Instagram again."
@@ -293,6 +337,10 @@ export function startConnect(opts: ConnectOptions = {}): Server {
     log("Open this URL to connect Instagram:");
     log(start.toString());
     opts.onReady?.(start.toString());
+    if (!opts.disablePolling) {
+      pollTimer = setInterval(() => { void pollOnce(); }, opts.pollIntervalMs ?? 2000);
+      pollTimer.unref?.();
+    }
     if (opts.openBrowser !== false) tryOpenBrowser(start.toString());
   });
   return server;
