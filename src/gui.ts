@@ -88,6 +88,7 @@ import { getSharedRelay, RelayClient, type RelayOptions } from "./relay.js";
 import { isBridgeEnabled, setBridgeEnabled, bridgePowerStatus, BRIDGE_OFF_ERROR } from "./power.js";
 import { buildLocalAiInfo } from "./local-ai.js";
 import { BRIDGE_VERSION } from "./version.js";
+import { sanitizeForOutput } from "./sanitize.js";
 import {
   getPendingTransfer, getTransferAudit, approveTransfer, denyTransfer,
   buildAiConnectPrompt, isTransferTarget, TRANSFER_TARGETS,
@@ -254,7 +255,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
   }
 
   function sendJson(res: ServerResponse, status: number, obj: unknown): void {
-    const body = JSON.stringify(obj);
+    const body = JSON.stringify(sanitizeForOutput(obj));
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
     res.end(body);
   }

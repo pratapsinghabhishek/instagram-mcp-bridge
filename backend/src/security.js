@@ -113,3 +113,12 @@ export class RateLimiter {
     for (const [k, b] of this.buckets) if (b.lastMs < cutoff) this.buckets.delete(k);
   }
 }
+
+/** Defense-in-depth: strip Meta access_token values + paging URLs from
+ * a bridge MCP response before it reaches a web AI (old bridges leaked
+ * the token inside paging.next URLs). Targeted: only access_token. */
+export function scrubAccessTokens(text) {
+  return String(text ?? "")
+    .replace(/((?:access_token|ig_access_token)=)[^&\s"'\\]+/gi, "$1[REDACTED]")
+    .replace(/(\\?"(?:access_token|ig_access_token)\\?"\s*:\s*\\?")[^"\\]+/gi, "$1[REDACTED]");
+}

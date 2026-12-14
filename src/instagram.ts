@@ -28,6 +28,7 @@ import { createReadStream, statSync } from "node:fs";
 import { config, credentialsStatus } from "./config.js";
 import { isUrl } from "./validate.js";
 import { canCallLiveFor, publicAccount, type Account } from "./accounts.js";
+import { sanitizeForOutput, redactSecretsInString } from "./sanitize.js";
 
 export interface DryRunResult {
   dry_run: true;
@@ -79,10 +80,10 @@ async function graph(
   if (!res.ok || json.error) {
     const err = json.error as { message?: string; code?: number } | undefined;
     throw new Error(
-      `Instagram Graph API error (${res.status}${err?.code ? ` / code ${err.code}` : ""}): ${err?.message ?? JSON.stringify(json)}`,
+      redactSecretsInString(`Instagram Graph API error (${res.status}${err?.code ? ` / code ${err.code}` : ""}): ${err?.message ?? JSON.stringify(sanitizeForOutput(json))}`),
     );
   }
-  return json;
+  return sanitizeForOutput(json);
 }
 
 export async function createContainer(account: Account, params: Record<string, string | number | boolean | undefined>): Promise<string> {
@@ -180,7 +181,7 @@ export async function uploadResumableVideo(
     const err = json.error as { message?: string } | undefined;
     throw new ResumableUploadError(
       "upload",
-      `Meta resumable upload failed (${res.status}): ${err?.message ?? JSON.stringify(json)}`,
+      redactSecretsInString(`Meta resumable upload failed (${res.status}): ${err?.message ?? JSON.stringify(sanitizeForOutput(json))}`),
     );
   }
 }
@@ -222,18 +223,39 @@ export async function listMedia(account: Account, limit = 25): Promise<unknown> 
   });
 }
 
+const normalizeMetric = (m: string) => (m === "saves" ? "saved" : m);
+// Meta: these account metrics only return with metric_type=total_value;
+// reach / follower_count are time-series (period) metrics.
+const TOTAL_VALUE_METRICS = new Set(["views","likes","comments","shares","saved","total_interactions","accounts_engaged","profile_views","website_clicks"]);
+
 export async function accountInsights(account: Account, period: string, metrics: string[]): Promise<unknown> {
   if (!canCallLiveFor(account)) {
     return { dry_run: true, simulated: "get_account_insights", account: publicAccount(account), note: dryRunNote("get_account_insights"), data: [] };
   }
-  return graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: metrics.join(","), period });
+  const wanted = [...new Set(metrics.map(normalizeMetric))];
+  const series = wanted.filter((m) => !TOTAL_VALUE_METRICS.has(m));
+  const totals = wanted.filter((m) => TOTAL_VALUE_METRICS.has(m));
+  const data: unknown[] = []; const warnings: string[] = [];
+  const collect = async (label: string, fn: () => Promise<unknown>) => {
+    try { const r = (await fn()) as { data?: unknown[] }; if (Array.isArray(r.data)) data.push(...r.data); }
+    catch (e) { warnings.push(`${label}: ${e instanceof Error ? e.message : String(e)}`); }
+  };
+  if (series.length) await collect("time-series metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: series.join(","), period }));
+  if (totals.length) await collect("total-value metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: totals.join(","), period, metric_type: "total_value" }));
+  // Current follower/media counts live on the profile node, not insights.
+  let profile: unknown = undefined;
+  try { profile = await graph(account, `/${account.ig_user_id}`, "GET", { fields: "username,followers_count,follows_count,media_count" }); }
+  catch (e) { warnings.push(`profile counts: ${e instanceof Error ? e.message : String(e)}`); }
+  if (!data.length && !profile && warnings.length) throw new Error(warnings.join(" | "));
+  return sanitizeForOutput({ data, ...(profile ? { profile } : {}), ...(warnings.length ? { warnings } : {}) });
 }
 
 export async function mediaInsights(account: Account, mediaId: string, metrics: string[]): Promise<unknown> {
   if (!canCallLiveFor(account)) {
     return { dry_run: true, simulated: "get_post_insights", account: publicAccount(account), note: dryRunNote("get_post_insights"), data: [] };
   }
-  return graph(account, `/${mediaId}/insights`, "GET", { metric: metrics.join(",") });
+  const wanted = [...new Set(metrics.map(normalizeMetric))];
+  return graph(account, `/${mediaId}/insights`, "GET", { metric: wanted.join(",") });
 }
 
 export async function updateMedia(account: Account, mediaId: string, params: Record<string, string | boolean>): Promise<unknown> {

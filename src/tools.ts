@@ -80,6 +80,7 @@ import {
   enqueueScheduledStory, scheduledStorySummary, SCHEDULED_STORY_NOTE,
 } from "./scheduled-stories.js";
 import { extOf } from "./validate.js";
+import { sanitizeForOutput } from "./sanitize.js";
 
 export const TOOL_NAMES = [
   "post_reel",
@@ -128,7 +129,7 @@ const APPROVAL_ID_DESC =
   "(and when auto-approve falls back to asking): it binds the publish to the exact media bytes and arguments the user approved.";
 
 function ok(payload: unknown): { content: { type: "text"; text: string }[] } {
-  return { content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(sanitizeForOutput(payload), null, 2) }] };
 }
 function fail(message: string, details?: unknown): { content: { type: "text"; text: string }[] } {
   return ok({ ok: false, error: message, ...(details ? { details } : {}) });
@@ -905,7 +906,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     "Read lifetime insights for one post / reel (Views, likes, comments, saves, shares where Instagram returns them). Read-only.",
     {
       media_id: z.string().describe("Media id from list_posts"),
-      metrics: z.array(z.string()).default(["views", "likes", "comments", "shares", "saves"]),
+      metrics: z.array(z.string()).default(["views", "likes", "comments", "shares", "saved"]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     { readOnlyHint: true },
@@ -926,7 +927,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     "Read account totals / trends over a rolling window (followers, views, accounts reached, etc.). Read-only.",
     {
       period: z.enum(["day", "week", "days_28"]).default("days_28"),
-      metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saves", "follower_count"]),
+      metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saved", "follower_count"]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     { readOnlyHint: true },

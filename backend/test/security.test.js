@@ -57,3 +57,9 @@ test("RateLimiter bounds memory under key churn", () => {
   assert.equal(rl.allow("brand-new", 1, 0), false);
   assert.equal(rl.buckets.size, 20_000);
 });
+
+test("scrubAccessTokens strips paging token from MCP response body", async () => {
+  const { scrubAccessTokens } = await import("../src/security.js");
+  const body = JSON.stringify({ result: { content: [{ text: '{"paging":{"next":"https://graph.facebook.com/x?access_token=EAABsecret123&limit=5"}}' }] } });
+  assert.ok(!scrubAccessTokens(body).includes("EAABsecret123"));
+});

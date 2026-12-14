@@ -64,7 +64,7 @@ import {
   createRelayCode, getRelayCode, consumeRelayCode,
   createRelayToken, getRelayToken, revokeRelayToken, revokeRelayTokenFamily,
 } from "./dbAdapter.js";
-import { randomToken, hashToken, hashEquals, securityHeaders } from "./security.js";
+import { randomToken, hashToken, hashEquals, securityHeaders, scrubAccessTokens } from "./security.js";
 
 export const RELAY_DEFAULTS = {
   pollTimeoutMs: 25_000, // long-poll hold
@@ -1638,7 +1638,7 @@ h1{font-size:20px;margin:0 0 12px}p{color:#b7bdc9;line-height:1.55}
       outHeaders["content-type"] = "application/json";
     }
     res.writeHead(status, outHeaders);
-    return res.end(result.body);
+    return res.end(scrubAccessTokens(result.body));
   }
 
   function safeDecode(s) {
