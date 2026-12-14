@@ -214,11 +214,16 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
+          # upload-artifact keeps the bundle/nsis|dmg subfolders (least
+          # common ancestor of the two upload patterns), so flatten any
+          # nested installers to this folder before counting.
+          find . -mindepth 2 -type f \( -name '*.exe' -o -name '*.dmg' \) \
+            -exec mv -n {} . \;
           shopt -s nullglob
           installers=( *.exe *.dmg )
           if [ "${#installers[@]}" -ne 3 ]; then
             echo "Expected 3 installers (NSIS + 2 DMGs), found ${#installers[@]}:"
-            ls -la
+            ls -laR
             exit 1
           fi
           sha256sum "${installers[@]}" > SHA256SUMS
