@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Uninstall — Instagram Bridge</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #ffffff;
+        color: #1a1a1a;
+        font-family:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
+          Arial, sans-serif;
+      }
+      main {
+        max-width: 560px;
+        margin: 0 auto;
+        padding: 48px 24px;
+      }
+      h1 {
+        font-size: 24px;
+        margin: 0 0 12px;
+      }
+      p,
+      li {
+        font-size: 15px;
+        line-height: 1.55;
+        color: #333;
+      }
+      label.keep {
+        display: block;
+        margin: 20px 0;
+        padding: 14px 16px;
+        border: 1px solid #e3e3e3;
+        border-radius: 12px;
+        font-size: 15px;
+        cursor: pointer;
+      }
+      button {
+        font-size: 16px;
+        font-weight: 600;
+        padding: 12px 22px;
+        border: 0;
+        border-radius: 10px;
+        cursor: pointer;
+        margin-right: 10px;
+      }
+      button.danger {
+        background: #e5484d;
+        color: #fff;
+      }
+      button.ghost {
+        background: #f0f0f0;
+        color: #1a1a1a;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: wait;
+      }
+      #result {
+        display: none;
+        margin-top: 24px;
+        padding: 16px;
+        border-radius: 12px;
+        background: #f7f7f7;
+        font-size: 14px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .final-step {
+        margin-top: 20px;
+        padding: 16px;
+        border-radius: 12px;
+        background: #fff8e6;
+        border: 1px solid #f0dfae;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Uninstall Instagram Bridge?</h1>
+      <p>Nothing is deleted until you click the final button below. Uninstalling removes:</p>
+      <ul>
+        <li>the <b>instagram-bridge</b> entry from your AI tools' settings,</li>
+        <li>all auto-start entries (app, wake helper and web relay),</li>
+        <li>web-AI access, switched off on the server too,</li>
+        <li>your Instagram token and settings from this computer.</li>
+      </ul>
+
+      <label class="keep">
+        <input type="checkbox" id="keep" />
+        Keep my settings (token and config stay, so reinstalling reconnects instantly)
+      </label>
+
+      <button class="ghost" id="cancel">No, keep it</button>
+      <button class="danger" id="go">Uninstall everything</button>
+
+      <div id="result" aria-live="polite"></div>
+      <div id="final" class="final-step" style="display: none"></div>
+    </main>
+
+    <script>
+      const invoke = window.__TAURI__?.core?.invoke;
+      const result = document.getElementById("result");
+      const finalBox = document.getElementById("final");
+      const goBtn = document.getElementById("go");
+
+      document.getElementById("cancel").addEventListener("click", async () => {
+        if (invoke) await invoke("hide_to_tray");
+      });
+
+      goBtn.addEventListener("click", async () => {
+        if (!invoke) {
+          result.style.display = "block";
+          result.textContent =
+            "This page only works inside the Instagram Bridge app.";
+          return;
+        }
+        goBtn.disabled = true;
+        goBtn.textContent = "Uninstalling…";
+        try {
+          const keepSettings = document.getElementById("keep").checked;
+          const json = await invoke("run_uninstall_cleanup", { keepSettings });
+          let summary = json;
+          try {
+            const j = JSON.parse(json);
+            const lines = [];
+            if (j.removed?.length) lines.push("Removed:\n- " + j.removed.join("\n- "));
+            if (j.aiClientsRemoved?.length)
+              lines.push("AI tools cleaned: " + j.aiClientsRemoved.join(", "));
+            if (j.kept?.length) lines.push("Kept:\n- " + j.kept.join("\n- "));
+            if (j.errors?.length) lines.push("Problems:\n- " + j.errors.join("\n- "));
+            summary = lines.join("\n\n") || "Done.";
+          } catch (_) {
+            /* keep raw output */
+          }
+          result.style.display = "block";
+          result.textContent = summary;
+
+          const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+          finalBox.style.display = "block";
+          finalBox.innerHTML = isMac
+            ? "<b>One last step:</b> click <b>Quit</b> below, then drag " +
+              "<b>Instagram Bridge</b> from your <b>Applications</b> folder to the <b>Trash</b>. " +
+              "That removes the app itself — everything else is already gone."
+            : "<b>One last step:</b> click <b>Quit</b> below, then remove " +
+              "<b>Instagram Bridge</b> from <b>Settings → Apps → Installed apps</b> " +
+              "(or right-click its desktop icon → Uninstall). That removes the app " +
+              "folder and shortcuts — everything else is already gone.";
+          const quit = document.createElement("button");
+          quit.className = "danger";
+          quit.textContent = "Quit Instagram Bridge";
+          quit.style.marginTop = "14px";
+          quit.addEventListener("click", () => invoke("quit_command"));
+          finalBox.appendChild(document.createElement("br"));
+          finalBox.appendChild(quit);
+          goBtn.textContent = "Uninstalled";
+        } catch (err) {
+          result.style.display = "block";
+          result.textContent = "Uninstall hit a problem: " + String(err);
+          goBtn.disabled = false;
+          goBtn.textContent = "Try again";
+        }
+      });
+    </script>
+  </body>
+</html>

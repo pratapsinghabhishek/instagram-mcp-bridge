@@ -61,8 +61,12 @@ export const DEFAULT_STARTUP_MODE: StartupMode = "on_demand";
 export const WIN_RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 export const WIN_WAKE_VALUE = "InstagramMCPBridge";
 export const WIN_RELAY_VALUE = "InstagramMCPBridgeRelay";
+/** Desktop (Tauri) shell auto-start value — created by the shell, removed by clean uninstall. */
+export const WIN_SHELL_VALUE = "InstagramMCPBridgeShell";
 export const MAC_WAKE_LABEL = "com.instagram-mcp-bridge";
 export const MAC_RELAY_LABEL = "com.instagram-mcp-bridge.relay";
+/** Desktop (Tauri) shell LaunchAgent label — created by the shell, removed by clean uninstall. */
+export const MAC_SHELL_LABEL = "com.instagram-mcp-bridge.shell";
 
 /** Settings folder — see src/config.ts. */
 export function bridgeDir(): string {

@@ -259,7 +259,7 @@ test("discovery metadata (both well-known shapes) + MCP unauth 401 + 405", async
   assert.deepEqual(as1.response_types_supported, ["code"]);
   assert.deepEqual(as1.grant_types_supported, ["authorization_code", "refresh_token"]);
   assert.deepEqual(as1.code_challenge_methods_supported, ["S256"]);
-  assert.deepEqual(as1.token_endpoint_auth_methods_supported, ["none", "client_secret_post"]);
+  assert.deepEqual(as1.token_endpoint_auth_methods_supported, ["none", "client_secret_post", "private_key_jwt"]);
   assert.equal(as1.client_id_metadata_document_supported, true);
   assert.equal(as1.authorization_response_iss_parameter_supported, true);
 
@@ -822,4 +822,154 @@ test("spoofed X-Forwarded-For cannot rotate past rate limits (trust proxy)", asy
     if (i < 60) assert.equal(res.status, 200, `enroll ${i}`);
   }
   assert.equal(lastStatus, 429);
+});
+
+test("CIMD private_key_jwt (ChatGPT-shaped doc): assertion verified, replay/wrong-aud rejected, refresh re-verified", async (t) => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "test-key-1", use: "sig", alg: "RS256" };
+  const clientId = "https://chatgpt.example.com/oauth/AbC123/client.json";
+  const redirectUri = "https://chatgpt.example.com/connector/oauth/AbC123";
+  const jwksUri = "https://chatgpt.example.com/oauth/jwks.json";
+  // Exactly ChatGPT's published shape: singular private_key_jwt preference,
+  // plural list also offering "none", RS256 + jwks_uri.
+  const doc = {
+    client_id: clientId,
+    client_name: "ChatGPT",
+    redirect_uris: [redirectUri],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "private_key_jwt",
+    token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+    token_endpoint_auth_signing_alg: "RS256",
+    jwks_uri: jwksUri,
+  };
+  const fetchFn = async (url) => {
+    if (url === clientId) return new Response(JSON.stringify(doc), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url === jwksUri) return new Response(JSON.stringify({ keys: [jwk] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const { base } = await boot(t, { fetchFn, dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }] });
+  const { relayId, secret } = await enroll(base);
+  const issuer = `${base}/u/${relayId}`;
+
+  // AS metadata advertises the method + alg so ChatGPT selects it.
+  const asMeta = await (await fetch(`${issuer}/.well-known/oauth-authorization-server`)).json();
+  assert.ok(asMeta.token_endpoint_auth_methods_supported.includes("private_key_jwt"));
+  assert.deepEqual(asMeta.token_endpoint_auth_signing_alg_values_supported, ["RS256", "ES256"]);
+
+  const assertion = ({ aud = `${issuer}/oauth/token`, jti = b64url(12), expOffset = 300 } = {}) => {
+    const now = Math.floor(Date.now() / 1000);
+    const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const input = `${enc({ alg: "RS256", kid: "test-key-1", typ: "JWT" })}.${enc({
+      iss: clientId, sub: clientId, aud, iat: now, exp: now + expOffset, jti,
+    })}`;
+    const sig = sign("sha256", Buffer.from(input), privateKey).toString("base64url");
+    return `${input}.${sig}`;
+  };
+  const assertionParams = (jwt) => ({
+    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    client_assertion: jwt,
+  });
+
+  // Authorize + approve (this used to 400 with the reported error).
+  const { verifier, requestId } = await startAuthorize(base, relayId, { clientId, redirectUri });
+  const approval = (await poll(base, relayId, secret)).find((i) => i.kind === "approval");
+  await bridgePost(base, "/relay/approval", secret, { relay_id: relayId, id: approval.id, decision: "approve" });
+  const status = await (await fetch(`${issuer}/oauth/authorize/status?request_id=${requestId}`)).json();
+  const code = new URL(status.redirect_to).searchParams.get("code");
+  const exchange = (extra) => fetch(`${issuer}/oauth/token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code", code, code_verifier: verifier,
+      redirect_uri: redirectUri, client_id: clientId, ...extra,
+    }).toString(),
+  });
+
+  let res = await exchange({}); // no assertion: must fail, code not consumed
+  assert.equal(res.status, 401);
+  assert.equal((await res.json()).error, "invalid_client");
+  res = await exchange(assertionParams(assertion({ aud: "https://evil.example.com/token" })));
+  assert.equal(res.status, 401);
+  await res.text();
+  const goodJwt = assertion();
+  res = await exchange(assertionParams(goodJwt));
+  assert.equal(res.status, 200);
+  const tokens = await res.json();
+  assert.ok(tokens.access_token && tokens.refresh_token);
+
+  // Refresh: replaying the same assertion (same jti) is rejected;
+  // a fresh assertion rotates successfully.
+  const refresh = (extra) => fetch(`${issuer}/oauth/token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId, ...extra,
+    }).toString(),
+  });
+  res = await refresh(assertionParams(goodJwt));
+  assert.equal(res.status, 401);
+  await res.text();
+  res = await refresh(assertionParams(assertion()));
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).access_token);
+});
+
+test("CIMD plural methods with only none usable: falls back to none; ES256 inline jwks works", async (t) => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  // Doc A: singular private_key_jwt but plural offers none and no keys
+  // are published -> none (PKCE) is the only usable method.
+  const clientA = "https://a.example.com/client.json";
+  const redirectA = "https://a.example.com/cb";
+  const docA = {
+    client_id: clientA, client_name: "A", redirect_uris: [redirectA],
+    grant_types: ["authorization_code", "refresh_token"],
+    token_endpoint_auth_method: "private_key_jwt",
+    token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+  };
+  // Doc B: ES256 with inline jwks.
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "ec-1", use: "sig", alg: "ES256" };
+  const clientB = "https://b.example.com/client.json";
+  const redirectB = "https://b.example.com/cb";
+  const docB = {
+    client_id: clientB, client_name: "B", redirect_uris: [redirectB],
+    grant_types: ["authorization_code", "refresh_token"],
+    token_endpoint_auth_method: "private_key_jwt",
+    token_endpoint_auth_signing_alg: "ES256",
+    jwks: { keys: [jwk] },
+  };
+  const docs = { [clientA]: docA, [clientB]: docB };
+  const fetchFn = async (url) => {
+    if (docs[url]) return new Response(JSON.stringify(docs[url]), { status: 200, headers: { "Content-Type": "application/json" } });
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const { base } = await boot(t, { fetchFn, dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }] });
+  const { relayId, secret } = await enroll(base);
+
+  const a = await connect(base, relayId, secret, { clientId: clientA, redirectUri: redirectA });
+  assert.ok(a.tokens.access_token);
+
+  const issuer = `${base}/u/${relayId}`;
+  const { verifier, requestId } = await startAuthorize(base, relayId, { clientId: clientB, redirectUri: redirectB });
+  const approval = (await poll(base, relayId, secret)).find((i) => i.kind === "approval");
+  await bridgePost(base, "/relay/approval", secret, { relay_id: relayId, id: approval.id, decision: "approve" });
+  const status = await (await fetch(`${issuer}/oauth/authorize/status?request_id=${requestId}`)).json();
+  const code = new URL(status.redirect_to).searchParams.get("code");
+  const now = Math.floor(Date.now() / 1000);
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const input = `${enc({ alg: "ES256", kid: "ec-1", typ: "JWT" })}.${enc({
+    iss: clientB, sub: clientB, aud: issuer, iat: now, exp: now + 300, jti: b64url(12),
+  })}`;
+  const sig = sign("sha256", Buffer.from(input), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+  const res = await fetch(`${issuer}/oauth/token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code", code, code_verifier: verifier,
+      redirect_uri: redirectB, // client_id omitted: assertion iss identifies the client
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: `${input}.${sig}`,
+    }).toString(),
+  });
+  assert.equal(res.status, 200);
+  assert.ok((await res.json()).access_token);
 });

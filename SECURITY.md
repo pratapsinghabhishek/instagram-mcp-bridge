@@ -6,23 +6,49 @@
 
 ## 1. Code signing — BLOCKER (not done yet)
 
+- **Current state (v1.1.0):** the desktop installers exist — Windows
+  NSIS `.exe` and macOS DMGs (arm64 + x64), built in CI and published
+  to the GitHub Release with `SHA256SUMS` — but they are **unsigned /
+  not notarised** (project decision: no paid certificate). Users are
+  told to verify the checksum first, then click through
+  SmartScreen/Gatekeeper, and **never to import a certificate**.
 - **Windows:** buy a code-signing certificate (OV or EV) and sign the
-  installer `.exe` (and the uninstaller) with `signtool`. Without it,
-  Windows SmartScreen shows "Windows protected your PC" and most
-  non-tech users will stop. That warning is expected for a new,
-  unsigned app — it is not a virus finding — but you must not launch
-  publicly and ask users to click through it as normal.
+  installer `.exe` (and the uninstaller) with `signtool` for a
+  zero-warning launch. Without it, Windows SmartScreen shows
+  "Windows protected your PC" and most non-tech users will stop.
+  That warning is expected for a new, unsigned app — it is not a
+  virus finding.
 - **macOS:** Apple Developer ID signing + notarisation (`notarytool`)
-  before public launch, or Gatekeeper blocks the app.
-- **Linux:** sign the `.deb` (dpkg-sig / apt repository signing) and
-  publish a SHA-256 checksum for the AppImage.
+  before a zero-warning launch, or Gatekeeper blocks the app. The
+  current build is ad-hoc signed only.
+- **Linux:** no desktop installer yet (single-file program); sign the
+  `.deb` (dpkg-sig / apt repository signing) and publish a SHA-256
+  checksum for the AppImage if/when they are built.
 - After signing, build reputation: the same signed binary, downloaded
   by more users over time, stops triggering SmartScreen. There is no
   shortcut — do not pay anyone who promises to "remove" the warning
   instantly.
-- Publish the SHA-256 hash of every installer on the website, next to
-  the download button, so users can verify the file they got is the
-  file you published.
+- Publish the SHA-256 hash of every installer with the download
+  (CI attaches `SHA256SUMS` to every GitHub Release), so users can
+  verify the file they got is the file you published.
+- **Anti-tamper (unsigned-app reality):** modified copies cannot be
+  fully prevented while the app is unsigned — anyone can re-upload a
+  changed file. The defence is proof of the genuine file:
+  `SHA256SUMS` + detached GPG signatures (`<file>.asc` for every
+  installer and `SHA256SUMS.asc`) + official-download-only wording
+  (GitHub Release / TubeMarket listing; never file-sharing links,
+  DMs, ads, or re-upload sites) in README, INSTALL, the dashboard,
+  the website, and the release notes. Signing key:
+  ed25519/1DD0739257C2E032, fingerprint `ECF44331323480946DE8CA701DD0739257C2E032`,
+  public key published as `RELEASE-SIGNING-KEY.asc` (repo root +
+  every release). The **private key lives only in `.private/`** on
+  the maintainer machine — never in CI secrets, the repo, or a
+  release asset — so CI cannot sign. Release flow: CI publishes
+  installers + `SHA256SUMS` + public key → maintainer runs
+  `scripts/sign-release.sh vX.Y.Z` locally (download, verify
+  checksums, sign, verify signatures, upload `.asc` files) → only
+  then is the release fully signed; release notes state this so a
+  missing `.asc` is visible, not silent.
 
 ## 2. Open, transparent code — DONE (keep it that way)
 
@@ -40,102 +66,159 @@
   `pages_read_engagement`, `pages_show_list`.
 - It never asks for DMs, passwords, or your Meta login. It never
   reads your followers' private data.
-- The installer asks for elevation (UAC Yes/No) **once**, to install.
-  The bridge itself runs as a normal user, never as admin.
+- The desktop installer is per-user (NSIS `currentUser`): no admin
+  password, no UAC elevation. The bridge itself runs as a normal
+  user, never as admin.
 - The wake helper and the bridge HTTP mode listen on all local
-  interfaces so the Tailscale interface can reach them — wake/stop and
-  every MCP call need the secret token (`WAKE_SECRET` / `MCP_SECRET_TOKEN`).
-  Without the token a request does nothing. Never expose ports
-  8787 / 8788 to the public internet — Tailscale only.
-- The uninstall server only listens on `127.0.0.1` (localhost) — the
-  uninstall page is opened on the user's own PC, never remotely.
+  interfaces so Docker / the Tailscale interface can reach them —
+  wake/stop and every MCP call need the secret token (`WAKE_SECRET` /
+  `MCP_SECRET_TOKEN`). HTTP live mode **refuses to start** without
+  `MCP_SECRET_TOKEN`. Without the token a request does nothing.
+  Never expose ports 8787 / 8788 to the public internet — same
+  computer, LAN firewall, or Tailscale only.
+- The dashboard and uninstall server only listen on `127.0.0.1`
+  (localhost) with a per-launch session token — never remotely.
 
-## 4. Token storage — BLOCKER (gap, documented honestly)
+## 3a. Local AI / your own agent — DONE (same gates, no new surface)
 
-- **Current state (v1): the Instagram token is stored in plain text**
-  in `.env` on the user's own PC (git-ignored, never committed, never
-  sent to the AI, never uploaded). That is the same as most local
-  developer tools, but it is **not** good enough to call "encrypted"
-  on a public launch page.
-- **Before public launch, do one of these:**
-  - (Preferred) Store the token in the OS credential store:
-    Windows Credential Manager / macOS Keychain / Linux Secret Service
-    (via `keytar` or the OS `secret-tool`), and keep only a pointer in
-    `.env`. The token is then encrypted by the OS and locked to the
-    logged-in user.
-  - Or encrypt `.env` with a key derived from the OS user account
-    (DPAPI on Windows, Keychain on macOS) and document the method.
-- Until that is done, the website and README must say plainly:
-  "Your token is stored in a file on your PC, readable by any program
-  running as you. Do not install other untrusted software on the same
-  account." Do not claim encryption you do not have.
-- Assessed 2026-12-03 (audit): NOT implemented in this pass, on purpose.
-  A safe implementation needs OS-native storage with no new native
-  dependency: Windows via PowerShell CredentialManager / `cmdkey`,
-  macOS via `security add-generic-password`, Linux via `secret-tool`
-  (Secret Service). The Linux tool (`secret-tool`) is not even
-  installed in the build VM, and the Windows/macOS paths cannot be
-  tested here at all — shipping untested credential code would be
-  worse than the honest plain-text gap. Exact next step: on a real
-  Windows PC and a real Mac, implement `src/token-store.ts` using
-  those OS CLIs via execFile (never a shell), with `.env` as fallback
-  and a one-time `store-token` migration that deletes the plain-text
-  token after the OS store confirms it; verify by restarting the
-  bridge with the `.env` token removed and calling `list_posts`.
-  Until that verification passes on both OSes, this stays BLOCKER.
-- Revocation always works: delete `.env`, or revoke the token in the
-  Meta App Dashboard — the bridge then cannot post at all.
+- Local-model routes (LM Studio, Open WebUI, Ollama via a host,
+  generic MCP clients, hand-written agents — see LOCAL-AI.md) get
+  exactly the same 14 tools, master power switch and approval modes
+  as every other AI. There is no local-AI bypass.
+- **Stdio routes open no port and need no token** (LM Studio
+  `~/.lmstudio/mcp.json`, generic config, mcpo's stdio child): only a
+  program the user configured on their own computer can launch the
+  bridge, and no secret is written into any AI config.
+- **HTTP route** (Open WebUI native MCP) is the `--http` mode above:
+  `MCP_SECRET_TOKEN` Bearer auth, fail-closed in live mode. The
+  dashboard never displays the token value (masked set/not-set only)
+  and never sends it to the browser; the user sets it in the settings
+  folder's `.env` and pastes it into their local AI themselves.
+- Ollama itself is not an MCP host; the docs say so plainly instead
+  of implying a direct connection that does not exist.
+- **Approval integrity (all AIs):** ask/draft drafts snapshot + SHA-256
+  hash the exact media bytes and bind caption/account/time to a
+  30-minute `approval_id`; the approved re-call publishes the
+  snapshot. Auto-approve is per-client allowlist + daily cap with a
+  local audit log (no captions/paths). Client identity is a policy
+  label from MCP `clientInfo`/relay OAuth record, not a credential —
+  a local program could claim another name, which is why consent,
+  cap and audit all apply. URL media: the URL is bound, but Meta
+  fetches bytes at publish time (stated in the draft payload).
+- **Relay privacy:** web-AI MCP requests/responses travel through
+  the backend relay, which therefore sees captions, hashtags,
+  account choices and media URLs/references a web AI sends. The
+  Instagram token is never sent to a web AI/relay after connect; at
+  one-click Connect it passes through the server for seconds, is
+  never stored there, and is saved only on the PC. Local stdio AIs
+  do not use the relay.
+- **Story Creator limit:** Meta restricts Story API publishing for
+  some Creator accounts; the bridge returns a clear message (switch
+  to Business + reconnect, or post in the app) instead of a raw
+  Graph error.
+
+## 4. Token storage — DONE (OS credential store, honest fallback)
+
+- **Current state (v1.1.0):** the Instagram token is stored in the
+  **OS credential store** where available (`src/token-store.ts`, no
+  new dependency, OS CLIs via argv arrays, never a shell):
+  Windows DPAPI (CurrentUser scope; only ciphertext in `config.json`,
+  useless if copied to another PC/user), macOS Keychain
+  (`security add-generic-password`; `config.json` keeps only a
+  reference), Linux Secret Service (`secret-tool`; reference only).
+- **Verified migration:** a plain-text token is removed only after
+  the stored copy is read back and compared. Any failure (tool
+  missing, locked keychain, mismatch) keeps the current storage
+  untouched — fallback is the old behaviour, never a lost token.
+  `--store-tokens` runs the migration on demand;
+  `BRIDGE_TOKEN_STORE=off` disables the store.
+- **Honest fallback:** where no OS store is available, the token
+  stays plain text in the settings folder's `config.json`
+  (owner-only 0600, git-ignored, never sent to the AI, never
+  uploaded) — readable by any program running as that user. The
+  README says so plainly; do not claim encryption where the fallback
+  is in effect.
+- **Known caveat (macOS):** the `security` CLI takes the token as an
+  argv value, briefly visible in the process list to other programs
+  running as the same user. That is the documented CLI interface;
+  confirm acceptable on the real-Mac test.
+- **Not yet verified on real hardware:** the Windows/macOS store
+  paths are unit-tested with faked OS CLIs; the first real Windows
+  PC / Mac install must verify store → restart → `list_posts` with
+  no plain-text token present.
+- Revocation always works: uninstall (deletes token + settings by
+  default, including credential-store entries), or revoke the token
+  in the Meta App Dashboard — the bridge then cannot post at all.
 
 ## 5. Network — DONE (and easy to verify)
 
 - The bridge makes network calls only to:
-  - `graph.facebook.com` (Instagram Graph API) — to post / read insights.
-  - Localhost / Tailscale addresses — the AI talking to the bridge.
-- No analytics, no tracking, no ads, no crash reporting, no phone-home.
-  There is no code in this repo that sends data anywhere else.
-  Anyone can verify this by searching `src/` for `fetch(` — the only
-  fetch is in `src/instagram.ts`, to the Graph API.
+  - `graph.facebook.com` (Instagram Graph API) — to post / read
+    insights, including resumable upload of local video files.
+  - The bridge backend (`ig-bridge-backend.onrender.com` by default)
+    — one-click OAuth token pickup, temporary image upload tickets,
+    and the web-AI relay poll/respond channel. The Instagram token
+    itself is never stored there (process memory only, one-time
+    pickup — see README "Backend").
+  - Localhost / LAN / Tailscale addresses — the AI talking to the
+    bridge (stdio opens no port at all).
+- No analytics, no tracking, no ads, no crash reporting, no phone-home
+  beyond the backend calls above. Anyone can verify by searching
+  `src/` for `fetch(`.
 - The uninstall flow never uploads feedback. Feedback is written to
   `uninstall-feedback.json` on the local PC only, and deleted with the
   install when the user chooses a full delete.
 
 ## 6. Antivirus / SmartScreen — BLOCKER (process, not code)
 
-- Before launch: submit the signed installer to
+- Per release: search each installer's SHA-256 hash on VirusTotal
+  (`https://www.virustotal.com/gui/file/<sha256>` — the signing
+  script prints these URLs); if no report exists yet, upload the
+  installer once and record the report links in the release notes.
+  Users can do the same hash search before running a download.
+  Before launch: also submit to
   [Microsoft Defender submission](https://www.microsoft.com/en-us/wdsi/filesubmission)
-  and to VirusTotal, and keep the reports. If a scanner flags it,
+  and keep the reports. If a scanner flags it,
   fix the cause (usually: unsigned binary, or a packed/UPX binary —
   do not pack the binary) and resubmit. Never ship a build that a
   major scanner still flags.
 - Do not bundle any third-party software, toolbar, or "offer" in the
   installer. One installer = one bridge. Extra bundled software is
   the most common reason a clean tool gets flagged as unwanted.
-- The installer installs **only what is needed** (bridge + Node
-  runtime + wake helper + uninstaller). No browser changes, no
-  startup entries beyond the one the user chose.
+- The installer installs **only what is needed** (desktop shell +
+  bridge core sidecar with its Node runtime built in). No browser
+  changes, no startup entries beyond the one the user chose.
 
 ## 7. Installer source — DONE in policy, BLOCKER in practice until signed
 
-- Only ever download the installer from the official installer
-  website. Never from a file-sharing link, DM, or ad.
+- Only ever download the installer from official sources: the
+  GitHub Release or our TubeMarket listing (the installer website
+  links to the GitHub Release). Never from a file-sharing link, DM,
+  ad, or re-upload site.
 - The website must show the version, the SHA-256 hash, and the release
-  notes for every download. If the hash does not match, do not run it.
+  notes for every download. If the hash does not match, or the GPG
+  signature does not verify against fingerprint
+  `ECF44331323480946DE8CA701DD0739257C2E032`, do not run it.
 - Keep old releases listed, so a user can check which version they have.
 
-## 8. Uninstall must be easy and complete — DONE (code) / BLOCKER (installer wiring)
+## 8. Uninstall must be easy and complete — DONE (code + installer wiring)
 
-- Code: `request_uninstall` (MCP tool) + `uninstall.html` +
-  `uninstall-server.ts` implement the two-step flow (see INSTALL.md).
-  The AI can never uninstall alone; a human must click Yes, then the
-  final Uninstall button. The final page says "Thank you for using us".
-- Still to wire in the packaged installer: the uninstall entry
-  (Settings → Apps) must open the same two steps, and after the
-  server exits the installer must delete the remaining install folder
-  (a running program cannot delete its own files on Windows).
+- Code: `request_uninstall` (MCP tool) + dashboard/uninstall page
+  implement the two-step flow (see INSTALL.md). The AI can never
+  uninstall alone; a human must click Yes, then the final Uninstall
+  button. The final page says "Thank you for using us".
+- Desktop wiring: Windows Settings → Apps uninstall runs the NSIS
+  pre-uninstall hook → sidecar `--uninstall-cleanup` (AI-client
+  entries, auto-start, web access off, settings + credential-store
+  entries deleted unless keep-settings was explicitly ticked);
+  macOS uses the tray-menu uninstall cleanup, then drag-to-Trash.
+  Delete-everything is the default everywhere.
+- Still to verify on real hardware: the full install → uninstall
+  cycle on a real Windows PC and Mac (see §1).
 
 ## 8a. Startup-mode switch — DONE (code), honest limits
 
-- `set_startup_mode` (10th tool) can never switch silently: a call
+- `set_startup_mode` can never switch silently: a call
   with `confirm=false` changes nothing and only returns the Yes/No
   question; only `confirm=true` after the user said Yes applies the
   switch. The AI cannot flip the mode on its own.
@@ -202,12 +285,13 @@ post, no real tokens. Three real vulnerabilities were found and fixed:
 
 | Item | Status |
 |---|---|
-| Bridge code (10 tools, validation, dry-run tested) | Done |
+| Bridge code (14 tools incl. `bridge_status` + `transfer_access`, validation, dry-run tested) | Done |
 | Startup-mode switch (`set_startup_mode`, confirm-gated) | Done in code — Windows/macOS entries not yet run on a real Windows/Mac |
 | Uninstall flow (2 steps, human-gated) | Done in code |
 | Security audit 2026-12-03 (report `SECURITY-AUDIT-2026-12-03.md`) | Done — HIGH/MEDIUM/LOW fixes verified; backend tests 31/31 |
-| One-click installer payload (`npm run package`) | **STALE / BLOCKED — `dist-package/` is the old 9-tool build (no `src/startup.js`); rebuild is blocked until the packaging step is re-approved — do NOT ship the current payload** |
+| Desktop installers (NSIS + DMGs, CI-built, `SHA256SUMS` + public key on the GitHub Release; `.asc` signatures added by local `scripts/sign-release.sh`) | Done in CI — unsigned / not notarised, not yet installed on real hardware |
+| Anti-tamper (official-download-only wording, checksum + detached GPG signatures, VirusTotal hash guidance) | Done in docs/CI/script — modified copies cannot be fully prevented unsigned; checksum/signature is the proof |
 | Code signing (Windows / macOS) | **BLOCKER — not done** |
-| Token encryption at rest (OS credential store) | **BLOCKER — gap documented above** |
-| VirusTotal / Defender submission | **BLOCKER — do after signing** |
-| Packaged signed installer binary (.exe / .dmg / .deb) | **BLOCKER — not built yet** |
+| Token encryption at rest (OS credential store) | Done — DPAPI/Keychain/Secret Service with verified migration + honest plain-text fallback (§4); real-hardware verification pending |
+| VirusTotal / Defender submission | VirusTotal hash-search guidance + per-release report links in release notes; Defender submission still **BLOCKER** before launch |
+| Packaged signed installer binary (.exe / .dmg / .deb) | **BLOCKER — installers built but unsigned; no Linux .deb/AppImage yet** |

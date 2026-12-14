@@ -14,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { configDir, config, isSingleExecutable } from "./config.js";
 import { listAccountsPublic } from "./accounts.js";
 import { getAutostartStatus } from "./startup.js";
+import { bridgePowerStatus } from "./power.js";
+import { approvalModeStatus } from "./approval.js";
 
 /** The command a user/AI config should use to launch this install. */
 /** Absolute path of the built entry (dev installs); the binary itself when packaged. */
@@ -32,7 +34,10 @@ export function buildStatusText(): string {
     "Instagram Posting MCP Bridge — status",
     "=====================================",
     "",
-    `Mode: ${config.dryRun ? "dry-run (IG_DRY_RUN=true — nothing will really post)" : "live (posts still need your approval each time)"}`,
+    `Mode: ${config.dryRun ? "dry-run (IG_DRY_RUN=true — nothing will really post)" : "live"}`,
+    `Approval mode: ${approvalModeStatus().approval_mode} — ${approvalModeStatus().description}`,
+    `Power: ${bridgePowerStatus().status}`,
+    bridgePowerStatus().note,
     `Startup: ${getAutostartStatus().summary}`,
     `Settings folder: ${configDir()} (kept across updates — replacing the program file does not disconnect Instagram)`,
     `Program: ${launchCommand()}`,
@@ -71,12 +76,12 @@ export function buildStatusText(): string {
       null, 2,
     ),
     "",
-    "Then tell your AI: \"post this reel to Instagram\" — it will ask your approval first.",
+    "Then tell your AI: \"post this reel to Instagram\" — in ask/draft approval mode it will show you the post for approval first; in auto mode it publishes directly.",
     "",
     "Other commands:",
     `  ${cmd} --setup        guided setup / refresh token (your own Meta App, ~10-15 min)`,
     `  ${cmd} --connect      one-click Connect Instagram (team/testers now, public after App Review)`,
-    `  ${cmd} --list-tools   show the 12 tools your AI can use`,
+    `  ${cmd} --list-tools   show the tools your AI can use`,
     `  ${cmd} --help         all options`,
     "",
   );

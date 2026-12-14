@@ -1,4 +1,4 @@
-# Instagram Posting MCP — local bridge (v1)
+# Instagram Posting MCP — local bridge (v1.1.0)
 
 **What this is:** a small, local-only MCP server that lets **any AI** post to
 Instagram and read insights — without opening the Instagram app.
@@ -8,23 +8,28 @@ subtitles, titles, audio gaps or visual quality is a separate project.
 This bridge checks size / duration / ratio / caption length only, then posts.
 
 **Local bridge:** this creates a **temporary local server on your PC**.
-When it is off, nothing runs. Your Instagram token stays in a file on
-your PC (`.env` / `config.json`, git-ignored) — it is never sent to the
-AI, never pasted in chat, and never shared with another user. A small
-hosted backend exists only for the one-click Instagram login delivery
-and temporary media URLs; it never stores your token (see "Backend").
+When it is off, nothing runs. Your Instagram token stays on your PC —
+in the OS credential store (Windows DPAPI / macOS Keychain / Linux
+Secret Service) where available, otherwise in the settings folder's
+`config.json` (owner-only, git-ignored) — it is never sent to the AI,
+never pasted in chat, and never shared with another user. A small
+hosted backend exists only for the one-click Instagram login delivery,
+temporary media URLs and the web-AI relay; it never stores your token
+(see "Backend").
 
-> **Honest current status (2026-12-13):** one-click "Connect
+> **Honest current status (2026-12-14):** one-click "Connect
 > Instagram" works now for the app team and invited testers; public
 > access for other creators opens after Meta App Review. Until then,
 > other users run the guided `--setup` wizard and connect their own
 > Meta App (about 10-15 minutes, no review needed for your own
-> account; see "How Instagram connects"). The
-> v1.0.0 program files have not been run on a real Windows PC or Mac
-> yet, the wake helper is not inside the single-file download, and
-> posting a local file still needs a public URL (below).
+> account; see "How Instagram connects"). v1.1.0 is a real desktop
+> app (Windows NSIS installer + macOS DMGs, built by CI — see
+> `desktop/`); the installers are unsigned / not notarised and have
+> not been installed on a real Windows PC or Mac yet. Local video
+> files post directly; local images temp-upload or need a public URL
+> (below).
 
-## The 12 tools (v1 — 8 posting/reading + 1 uninstall + 1 startup switch + 2 account selection)
+## The 14 tools (8 posting/reading + 1 uninstall + 1 startup switch + 2 account selection + bridge_status + transfer_access)
 
 | Tool | What it does |
 |---|---|
@@ -36,16 +41,42 @@ and temporary media URLs; it never stores your token (see "Backend").
 | `post_reel` | Publish a Reel — video < 90 s, < 100 MB, vertical 1080×1920, cover image optional (omitted = a video frame becomes the cover) |
 | `post_feed_image` | Publish a feed photo |
 | `post_story` | Publish a Story (image or video) |
-| `schedule_post` | Schedule a reel / image for a future time (reel cover optional, same as `post_reel`) |
+| `schedule_post` | Schedule a reel / feed image (with Meta) or a story (local queue — PC + bridge must be running when due) for a future time; reel cover optional |
 | `list_posts` | List recent posts / reels (read-only) |
 | `get_post_insights` | Lifetime insights for one post (read-only) |
 | `get_account_insights` | Account totals / trends (read-only) |
 | `update_post_settings` | Turn comments on/off on a post |
+| `bridge_status` | Report master power (on/off), approval mode and connected accounts — stays available while the bridge is OFF so an AI can explain why |
+| `transfer_access` | Request moving bridge access to another AI (local or web) — executes nothing itself; the user approves in the app, optionally revoking the old AIs |
 
-**Approval rule:** a publish tool must only be called after **you** have
-approved the exact video, caption, hashtags and settings. The bridge
-cannot see that approval — the AI calling it must ask you first, the same
-live Allow step used today. No tool posts silently.
+**Approval modes** (dashboard section 3, `approval_mode` in config.json,
+fresh-read on every post): **Ask every time** (default) and **Draft first**
+mean a posting tool called without `user_approved:true` publishes nothing
+and returns a `needs_approval` draft summary for the AI to show you — it
+re-calls with `user_approved:true` only after you approve that exact post
+(in Draft mode the summary is a clean draft card shown verbatim).
+**Auto-approve** publishes directly, and turning it on requires your
+explicit consent in the dashboard (the consent time is recorded); you can
+switch back any time. Auto-approve is **per-AI with a daily cap**
+(dashboard section 3 → "Auto-approve limits"): only the AIs you tick
+may publish without asking, only up to the cap (default 10/day);
+any other AI, or a post after the cap, falls back to asking you.
+Every posting decision is written to a local **audit log** (time, AI,
+account, decision, media SHA-256 — no captions or file paths), shown
+in the dashboard. In Ask/Draft mode the draft carries an
+`approval_id`: the bridge **snapshots and hashes the exact media
+bytes** at draft time (30-minute expiry), and the approved re-call
+must present the same arguments + `approval_id` — it publishes the
+snapshot, so editing the original file or caption afterwards cannot
+change what goes out. (For public-URL media the URL is bound into
+the approval, but Meta fetches the bytes at publish time, so changed
+bytes at that URL would publish changed bytes — use a local file for
+exact-bytes approval.) Pending drafts can also be approved or denied
+in the dashboard, which is the fallback when a web AI prepared a
+draft but cannot supply the file: drop the file into the dashboard
+Post section and paste its caption. This controls only the bridge's own approval step —
+your AI app's own allow/permission card (for example Muse's) is separate
+and is not controlled by the bridge. `bridge_status` reports the mode.
 
 **Instagram limits (Graph API):**
 - Caption edit: **NOT supported** by Instagram Graph API — Meta documents no caption-edit endpoint for published media. Only comments on/off can be changed via API. Edit captions in the Instagram app.
@@ -53,31 +84,44 @@ live Allow step used today. No tool posts silently.
   be posted from the Instagram app (app allows up to 3 min).
 - Every file: under 100 MB. Caption + hashtags: max 2,200 characters.
 - Needs a **Business or Creator** Instagram account, connected to a
-  Facebook Page (Meta requirement).
-- Instagram does not let this bridge list, edit or cancel a scheduled
-  post — check scheduled posts in the Instagram app.
+  Facebook Page (Meta requirement). Note: Meta restricts **Story**
+  publishing through the API for some Creator accounts even when
+  reels/feed work — if a story fails for that reason the bridge says
+  so plainly; switch the account to Business in the Instagram app
+  and reconnect, or post the story in the app.
+- Instagram does not let this bridge list, edit or cancel a
+  Meta-scheduled reel/feed post — check those in the Instagram app.
+  Scheduled reels/feed use Meta's `published_at` — Meta publishes
+  them even if this PC is off, and turning the bridge OFF does not
+  cancel them. Scheduled **stories** are different: Meta scheduling does not cover
+  them here, so the bridge keeps a local queue (persisted in
+  config.json) and publishes when due from the dashboard/desktop app,
+  the web relay, the MCP process, or via the wake helper starting the
+  bridge. The PC must be on and the bridge running at the due time
+  (auto-start recommended); if it is off, the story publishes late when
+  the bridge next runs. Pending/failed stories are listed, and pending
+  ones can be cancelled, in dashboard section 4.
 
 **Local files vs public URLs — read this before a real post:**
-Instagram's Graph API needs a **public https URL** for a video / image,
-not a file on your PC. So:
-- Pass a public `https://…` URL directly, **or**
-- Set `IG_PUBLIC_BASE_URL` in `.env` to a folder where your file is
-  publicly served, and pass the local file path — the bridge builds the
-  URL from it, **or**
-- In dry-run mode the bridge simulates the post and tells you exactly
-  what URL it would have used.
 - **Local VIDEO files just work** (reels, story videos, scheduled
-  reels): the bridge uploads the bytes directly to Meta using Meta's
-  resumable-upload flow — no public URL, no backend, no ticket. This
-  includes BYOA `--setup` users. A local cover image is used only when
-  a temp-upload ticket exists; otherwise a video frame becomes the
-  cover and the result says so.
-- Local **image** files (feed photo, story image, cover) still need a
-  public URL: if you connected via `--connect`, the bridge
-  temp-uploads them through the backend invisibly (ticket issued at
-  connect, auto-renewed by a rotating refresh credential) and deletes
-  the file right after posting. BYOA users pass a public https URL or
-  set `IG_PUBLIC_BASE_URL` for images.
+  reels): pass the file path on this PC and the bridge uploads the
+  bytes directly to Meta using Meta's resumable-upload flow — no
+  public URL, no backend, no ticket. This includes BYOA `--setup`
+  users. A local cover image is used only when a temp-upload ticket
+  exists; otherwise a video frame becomes the cover and the result
+  says so.
+- Local **image** files (feed photo, story image, cover) need a
+  public URL for Instagram's Graph API: if you connected via
+  `--connect`, the bridge temp-uploads them through the backend
+  invisibly (ticket issued at connect, auto-renewed by a rotating
+  refresh credential) and deletes the file right after posting. BYOA
+  users pass a public https URL, or set `IG_PUBLIC_BASE_URL` in `.env`
+  to a folder where the file is publicly served and pass the local
+  path — the bridge builds the URL from it.
+- A public `https://…` URL can always be passed directly instead of
+  a file path.
+- In dry-run mode the bridge simulates the post and tells you exactly
+  what it would have done.
 If none of these apply, the tool fails with a clear message and **no
 Instagram call is made**.
 
@@ -185,82 +229,89 @@ expired) so you can reconnect in time. An account from the old
 single-account setup shows unknown expiry — the bridge never
 guesses a number.
 
-## Install — for normal users (one click, no commands)
+## Install — for normal users (desktop app, no commands)
 
 **You do NOT need to run any `npm` or `node` command.** That is only
-for developers — see "Advanced / developers" at the bottom.
+for developers — see "Advanced / developers" below.
 
-1. Open the installer website, pick your computer (Windows / Mac /
-   Linux), click **Download**. One program file downloads (see
-   INSTALL.md for the exact names and the honest warnings).
-2. Put the file wherever you like (its own folder is tidy), with
-   `uninstall.html` next to it. **Your settings do not live next to
-   the program file** — they live in a per-user settings folder
-   (Windows: `%APPDATA%\InstagramPostingBridge`; macOS:
-   `~/Library/Application Support/InstagramPostingBridge`; Linux:
-   `~/.config/instagram-posting-bridge`). Updating means downloading
-   the new program file and running it from anywhere: your Instagram
-   connection, Web AI access and settings are kept, with no
-   reconnect. Settings from an older version that sat next to the
-   program file are copied over automatically on first run (the old
-   files are left as a backup). If you move the program file, turn
-   Auto-start off and on once so its entries point at the new
-   location.
-   **Double-clicking opens a dashboard in your browser** (status,
-   guided Instagram setup, AI config to copy, test/post card) served
-   locally from this PC only. Keep the small console window open while
-   you use it; it closes itself after 15 minutes idle. Tech users can
-   run `--status` for the terminal screen or `--gui` to force the
-   dashboard. Your AI still launches the bridge silently over MCP
-   after you add it to the AI's config.
-   `--list-tools` prints the 12 tools. Your AI launches it
-   for you after you add it to the AI's MCP config (below).
-   - **Windows:** SmartScreen will warn because the file is unsigned.
-     First verify the SHA-256 checksum from the release page
-     (PowerShell: `Get-FileHash`). Only if it matches, click
-     **More info → Run anyway**. **Never import a certificate** into
-     your PC to silence this warning — we will never ask you to, and
-     the checksum is the check that matters.
-   - **macOS:** Gatekeeper will block it at first. First verify the
-     SHA-256 checksum (Terminal: `shasum -a 256`). Only if it matches,
-     **right-click (or Control-click) the file → Open → Open**, or use
-     System Settings → Privacy & Security → Open Anyway. **Never
-     import a certificate** or disable Gatekeeper.
-   - **Linux:** `chmod +x` the file first, then run it.
-3. With no settings the bridge runs in dry-run mode (safe — nothing
-   is posted). Your AI can switch startup mode for you later
-   (`set_startup_mode`) — there is no auto-start question at install
-   in v1.0.0, and no Start-menu shortcut yet.
-4. Connect Instagram once (below — read the honest status note at
-   the top first) and add the bridge to your AI's MCP config. After
-   that, just tell your AI "post this reel".
+v1.1.0 is a real desktop app — a white window, a tray/menu-bar icon, a
+desktop icon. No terminal, no browser tab. **Download only from
+official sources** — the GitHub Release (the installer website links
+there) or our TubeMarket listing. Never from a file-sharing link,
+DM, ad, or re-upload site: a modified copy of an unsigned app cannot
+be fully prevented, so the checksum + GPG signature below are your
+proof the file is genuine:
 
-Full installer plan (how the one-click file is made, what it installs,
-per-OS packaging, and what v1.0.0 actually ships): see **INSTALL.md**.
-v1.0.0 single-file programs are published on GitHub Releases. The Windows file is
-unsigned and the macOS files are not notarised — see **SECURITY.md**
-(code signing is still a launch blocker for a zero-warning launch).
-A wrapped installer (Inno Setup / .dmg / .deb) is still pending.
+- **Windows:** `Instagram Bridge_1.1.0_x64-setup.exe` — installs for
+  your user only (no admin password), always creates a Desktop icon, a
+  Start Menu entry, and a Settings → Apps entry for clean removal.
+- **Mac Apple Silicon (M1/M2/M3…):** the `aarch64` `.dmg` — open it
+  and drag **Instagram Bridge** into **Applications**.
+- **Mac Intel:** the `x64` `.dmg`, same drag-to-Applications step.
+- **Linux:** no desktop installer yet — use the single-file program
+  (`chmod +x` it first, then run it; double-clicking opens the
+  dashboard in your browser), or run from source (developers section).
 
-## How to uninstall (easy, two steps)
+**First-launch warnings (honest):** the installers are not code-signed
+(no paid certificate) and the Mac app is not notarised, so Windows
+SmartScreen / macOS Gatekeeper will warn the first time. First verify
+the file: (1) SHA-256 checksum against `SHA256SUMS` (Windows
+PowerShell: `Get-FileHash`, macOS Terminal: `shasum -a 256`);
+(2) GPG signature — `gpg --import RELEASE-SIGNING-KEY.asc`, confirm
+the fingerprint is `ECF44331323480946DE8CA701DD0739257C2E032` (ed25519/1DD0739257C2E032), then
+`gpg --verify <file>.asc <file>`. Each release carries detached
+`.asc` signatures for every installer and for `SHA256SUMS` itself,
+signed locally by the maintainer after CI (the private key never
+enters CI). Optionally paste the SHA-256 hash into VirusTotal search
+to see the scan report for exactly this file. Only if the checks
+pass: Windows **More info → Run anyway**; Mac **right-click the
+app → Open → Open**. **Never import a certificate** into your PC or
+disable Gatekeeper/SmartScreen — we will never ask you to, and the
+checksum + signature are the checks that matter. See **SECURITY.md**.
 
-1. Tell any AI: "uninstall the Instagram MCP Bridge". The AI must ask
-   you first — it cannot uninstall anything by itself.
-2. Open the link the AI gives you.
-   **Step 1:** "Do you want to uninstall this?" — No cancels, Yes
-   goes to Step 2.
-   **Step 2:** optional feedback + tick "delete my Instagram token
-   and settings" (recommended), then click the final **Uninstall**
-   button. Only that click starts uninstalling.
-3. You see **"Thank you for using us"**. The bridge, wake helper, web
-   relay and both auto-start entries are gone, and Web AI access is
-   revoked on the server (best effort). Your settings folder is
-   deleted **only if you ticked** "delete my Instagram token and
-   settings" — otherwise it is kept, so reinstalling reconnects
-   instantly. Your Instagram posts stay on Instagram.
-   (In v1.0.0 there is no Settings → Apps entry yet — that comes with
-   the wrapped installer. Until then, delete the program file and its
-   folder after the two steps above.)
+**Your settings do not live next to the program** — they live in a
+per-user settings folder (Windows: `%APPDATA%\InstagramPostingBridge`;
+macOS: `~/Library/Application Support/InstagramPostingBridge`; Linux:
+`~/.config/instagram-posting-bridge`). Updating keeps your Instagram
+connection, Web AI access and settings, with no reconnect; settings
+from an older version that sat next to the program file are copied
+over automatically on first run (the old files stay as a backup).
+
+Open the app: power switch, Connect Instagram, Connect your AI
+(including Local AI / your own agent), approval mode, reel/story/feed
+posting + scheduling, transfer requests, settings. Closing the window
+hides it to the tray/menu bar and the bridge keeps running; only Quit
+stops everything. **Manual mode** (default) runs it when you open it;
+**Start at Login** (tray menu or dashboard setting) makes it
+always-on. With no settings the bridge runs in dry-run mode (safe —
+nothing is posted).
+
+Connect Instagram once (below — read the honest status note at the
+top first), connect your AI, then just tell your AI "post this reel".
+Full install/uninstall detail: **INSTALL.md** and `desktop/README.md`.
+
+## How to uninstall (everything goes by default)
+
+Uninstalling removes **everything by default**: the app, the settings
+folder (Instagram token and config), desktop/Start Menu entries,
+every auto-start entry (app, wake helper, web relay), the
+`instagram-bridge` entry in your AI tools' settings, and Web AI access
+is switched off on the server too (best effort). Keeping your settings
+so a reinstall reconnects instantly is an explicit opt-in checkbox,
+off by default. Your Instagram posts stay on Instagram.
+
+- **Windows:** Settings → Apps → Installed apps → **Instagram
+  Bridge** → Uninstall. You are asked once whether to keep settings —
+  the default answer deletes everything.
+- **Mac:** tray/menu-bar icon → **Uninstall Instagram Bridge…** (tick
+  "Keep my settings" only if you really want that), then **Quit** and
+  drag **Instagram Bridge** from Applications to the Trash.
+- **Any AI / dashboard:** tell your AI "uninstall the Instagram MCP
+  Bridge" (it must ask you first — it cannot uninstall anything by
+  itself) or use the dashboard's Uninstall button. Two steps — "Do
+  you want to uninstall this?", then the final **Uninstall** button —
+  and only that final click deletes anything. You see **"Thank you
+  for using us"** when it is done.
 
 ## Advanced / developers (only place with commands)
 
@@ -269,7 +320,7 @@ cd instagram-mcp-bridge
 npm install
 npm run build
 node dist/index.js --help        # usage, no token needed
-node dist/index.js --list-tools  # the 12 tools, no token needed
+node dist/index.js --list-tools  # the 14 tools, no token needed
 npm run start:dry-run            # safe test, stdio mode, no real call
 npm run package                  # build dist-package/ installer payload
 npm run uninstall-server         # serve the uninstall page on localhost
@@ -285,9 +336,11 @@ reels over 90 seconds).
 
 ## How any AI connects
 
-The dashboard's **Connect your AI** card has three sections:
+The dashboard's **Connect your AI** card has four sections:
 **On this computer** (one-click Add for installed tools),
 **Web AI** (Claude.ai / ChatGPT / Gemini — see below),
+**Local AI / your own agent** (LM Studio, Open WebUI, Ollama routes,
+your own code — see below and **LOCAL-AI.md**),
 and **Any other AI** (copy-paste prompt + manual config).
 
 ### A. Local AI — on this computer (stdio, one-click)
@@ -300,14 +353,15 @@ never overwritten. No secret goes into any AI config; your Instagram
 token stays in the bridge's OS credential store. Restart the AI tool
 after adding.
 
-Manual alternative — point `command` straight at the program file:
+Manual alternative — point `command` straight at the bridge program
+(in the desktop app, the `instagram-bridge-core` sidecar inside the
+install folder; the dashboard's copy buttons fill in the real path):
 
 ```json
 {
   "mcpServers": {
-    "instagram-posting": {
-      "command": "/path/to/instagram-mcp-bridge-v1.0.0-win-x64.exe",
-      "env": { "IG_DRY_RUN": "true" }
+    "instagram-bridge": {
+      "command": "/path/to/instagram-bridge-core"
     }
   }
 }
@@ -324,11 +378,56 @@ Developers running from source use `"command": "node"` with
   `claude_desktop_config.json` · **Gemini CLI:** `~/.gemini/settings.json`
   · **Windsurf:** `~/.codeium/windsurf/mcp_config.json` (best-effort)
 
-### Web AI — Claude.ai / ChatGPT / Gemini
+### B. Local AI / your own agent — LM Studio, Open WebUI, Ollama, custom code
+
+Run a model on this computer and give it the same 14 tools; the power
+switch and approval mode apply exactly as they do to any other AI.
+Your local model must support **tool calling** — very small models may
+struggle with multi-step posting, so test with "list my Instagram
+posts" first. Full guide with copy-paste configs and code:
+**[LOCAL-AI.md](LOCAL-AI.md)**; the dashboard's **Local AI / your own
+agent** section generates every config with this install's real path.
+
+- **LM Studio (0.3.17+, native MCP):** copy the dashboard's LM Studio
+  config into `~/.lmstudio/mcp.json` (merge the `instagram-bridge`
+  entry if other servers are already listed), restart LM Studio, load
+  a tool-calling model. Stdio — no port, no secret token.
+- **Open WebUI (0.6.31+, native Streamable HTTP MCP):** set
+  `MCP_SECRET_TOKEN` (your own long random value) in the settings
+  folder's `.env`, start the bridge with `--http`, then in Open WebUI
+  Settings → Integrations → External Tool Servers add
+  `http://127.0.0.1:8788/mcp` with Bearer authentication using that
+  token. Open WebUI in Docker uses
+  `http://host.docker.internal:8788/mcp` instead. Older Open WebUI:
+  `uvx mcpo --port 8000 --api-key <choose-an-api-key> -- <bridge program>`
+  and add it as an OpenAPI tool server. HTTP mode listens on all
+  interfaces (Docker/Tailscale) with the token as the gate — never
+  expose port 8788 to the public internet.
+- **Ollama:** honest note — Ollama itself is **not** an MCP host and
+  cannot connect to this bridge directly. Use it through Open WebUI
+  (Ollama as model backend), goose, or your own agent code.
+- **Your own agent / any other MCP client:** copy the generic stdio
+  config from the dashboard, or start from the minimal Python
+  (LangChain MCP adapter + ChatOllama) and JavaScript (official MCP
+  SDK) examples in LOCAL-AI.md — the dashboard generates both with
+  the real command filled in.
+
+Generated local-AI configs set `IDLE_TIMEOUT_MINUTES=1440` so the copy
+your local AI launches does not idle-exit between chats (default is
+5 minutes); the host app stops it when it quits.
+
+### C. Web AI — Claude.ai / ChatGPT / Gemini
 In the dashboard's **Connect your AI → Web AI** card, click **Enable
 web access**, paste your personal Server URL into the web AI, and
-approve it in the dashboard (check the code matches). Your Instagram
-token never leaves this PC. The dashboard lists each connected web AI
+approve it in the dashboard (check the code matches). Privacy,
+plainly: your Instagram token is stored only on this PC and is never
+sent to a web AI; at one-click Connect time it passes through our
+server for the few seconds it takes to reach this PC, is never
+stored there, and is saved only here. Web-AI requests do travel
+through our relay server, so the relay sees the MCP request content
+a web AI sends — captions, hashtags, account choice and any media
+URL or file reference — and the bridge's reply. It does not receive
+your Instagram token. Local AIs (stdio) do not use the relay at all. The dashboard lists each connected web AI
 with a **Revoke** button: revoking disconnects it immediately, and if
 you connect the same web AI again later you just approve it again in
 the dashboard — no need to remove and re-add the connector. Keep this computer on while a web AI
@@ -338,9 +437,11 @@ free plan includes 1 custom connector); ChatGPT posting may need a
 paid plan; custom MCP in Gemini on the web is officially limited, so
 the option may not appear on a normal account.
 
-### B. Remote AI — HTTP via Tailscale (e.g. cloud Muse)
-1. On the PC, run the bridge: `node dist/index.js --http --port 8788`
-   (or wake it with `wake-helper.js`).
+### D. Remote AI — HTTP via Tailscale (e.g. cloud Muse)
+1. On the PC, run the bridge in HTTP mode: `<bridge program> --http`
+   (developers: `node dist/index.js --http --port 8788`), with
+   `MCP_SECRET_TOKEN` set in the settings folder's `.env` — live mode
+   refuses to start without one. The wake helper can also start it.
 2. Join the PC and the AI's machine to the same Tailscale network.
 3. In the remote AI's MCP config, point it at:
    `http://<tailscale-ip-of-pc>:8788/mcp` with header
@@ -402,15 +503,21 @@ RAM — or on-demand On button). It states clearly that it creates a
 temporary local server on the user's PC. Every user connects **their
 own** Instagram with their own token — never Abhishek's. The same page
 also exists as a Muse artifact ("Instagram MCP Installer"). The download
-buttons now link the v1.0.0 release files (single-file programs for
-Windows / macOS / Linux) with the honest warnings: Windows unsigned,
-macOS not notarised, none run on a real PC yet (see INSTALL.md).
+buttons still link the v1.0.0 GitHub Release; update them to the
+v1.1.0 desktop installers (Windows / macOS, plus `SHA256SUMS`,
+`RELEASE-SIGNING-KEY.asc` and the `.asc` signatures) when that
+release is published and signed, keeping the honest warnings:
+Windows unsigned, macOS not notarised, not yet installed on a real
+PC/Mac (see INSTALL.md). The page already carries the
+official-download-only + checksum/GPG/VirusTotal-hash guidance.
 
 ## Backend — DEPLOYED (Render + Neon, live)
 `backend/` — the hosted Postgres path adds one dependency, `pg`.
 See **backend/README.md** for the full contract.
 - **Live:** https://ig-bridge-backend.onrender.com — `/health` returns
-  `{"status":"ok","version":"1.0.0","storage":"local","db":"postgres"}`.
+  `{"status":"ok","version":"1.1.0","storage":"local","db":"postgres"}`
+  (the version tracks the bridge version; a fresh deploy reports the
+  version it was built from).
   Render free web service `ig-bridge-backend` (Docker, Node 24) +
   Neon free Postgres (`instagram-mcp-bridge`, ap-southeast-1, database
   `bridge`). Deployed 2026-12-03 via `render.yaml` Blueprint.
@@ -448,45 +555,66 @@ See **backend/README.md** for the full contract.
   2026-12-03; Meta App "Posting MCP Bridge" (1852127846017295) has the
   redirect URI registered. See backend/README.md for the deploy steps.
 - Run locally: `cd backend && cp .env.example .env && node src/server.js`
-  (`npm test` runs the 31 tests, no network, fake Meta server).
+  (`npm test` runs the backend test suite, no network, fake Meta server).
 
 ## Security — see SECURITY.md for the full launch checklist
-- Tokens live in `.env` / `config.json` on the local PC only.
-  `.gitignore` blocks `.env`, `config.json`, `.wake-secret`.
-- **Honest gap (launch blocker):** in v1 the token is stored in plain
-  text in `.env` on your own PC. It is never sent to the AI or
-  uploaded anywhere, but it is not encrypted at rest yet. Before a
-  public launch it must move to the OS credential store (Windows
-  Credential Manager / macOS Keychain / Linux Secret Service).
-  See SECURITY.md §4.
-- HTTP mode requires `MCP_SECRET_TOKEN`; the wake helper requires
-  `WAKE_SECRET`. Without the secret, a request does nothing.
+- **Token storage:** the Instagram token lives on the local PC only,
+  in the OS credential store where available — Windows DPAPI (tied to
+  your Windows user), macOS Keychain, Linux Secret Service — verified
+  by read-back before any plain-text copy is removed. Where no store
+  is available it falls back to plain text in the settings folder's
+  `config.json` (owner-only 0600; readable by any program running as
+  you — do not install untrusted software on the same account). It is
+  never sent to the AI or uploaded anywhere. `.gitignore` blocks
+  `.env`, `config.json`, `.wake-secret`. See SECURITY.md §4.
+- HTTP mode requires `MCP_SECRET_TOKEN` (live mode refuses to start
+  without one); the wake helper requires `WAKE_SECRET`. Without the
+  secret, a request does nothing. Never expose ports 8787/8788 to the
+  public internet — same computer, LAN firewall, or Tailscale only.
+  Local stdio AI (LM Studio, generic config, your own agent) needs no
+  token and opens no port.
 - The bridge never logs a token. It logs only tool names, validation
   results and idle-off messages.
-- Revoke any time: Meta App Dashboard → revoke the token, or delete
-  `.env` and stop the bridge.
+- Revoke any time: Meta App Dashboard → revoke the token, or
+  uninstall the bridge (deletes token + settings by default).
 
-## Updates — the software must stay updatable (v1 rule)
+## Updates — the software must stay updatable
 The bridge only connects an AI to Instagram for posting today, but it
 must be updatable later without rebuilding from scratch. Current version:
-**1.0.0** (both `package.json` and `backend/package.json`). Rules:
-- **Versioning:** semantic versioning — bump the version in both
-  `package.json` files on every release, and tag the release in GitHub.
+**1.1.0** — everywhere: `package.json`, `backend/package.json`,
+`desktop/package.json`, `desktop/src-tauri/Cargo.toml`,
+`desktop/src-tauri/tauri.conf.json`, `src/version.ts` (MCP
+serverInfo + dashboard) and `backend/src/server.js` (`/health`).
+Rules:
+- **Versioning:** semantic versioning — bump every version above on
+  every release (`node scripts/check-versions.mjs` verifies they all
+  match; CI runs it as a guard and fails on a mismatched tag), and
+  tag the release `v<version>` in GitHub. Pushes to `main` that touch
+  bridge/desktop code, and version tags, build the desktop installers
+  in CI and publish/update the GitHub Release with `SHA256SUMS` +
+  `RELEASE-SIGNING-KEY.asc`; manual workflow runs build test
+  artifacts only. CI cannot GPG-sign (private key stays in
+  `.private/` on the maintainer machine): after CI, the maintainer
+  runs `scripts/sign-release.sh v<version>` locally to verify the
+  checksums, sign every installer + `SHA256SUMS` (detached `.asc`),
+  upload the signatures, and record VirusTotal hash-report links in
+  the release notes. A release is fully signed only once the `.asc`
+  files are attached.
 - **Backend:** push to `main` on GitHub → Render redeploys the service
   automatically (auto-deploy verified ON, "On Commit", branch `main`,
   2026-12-05). No manual deploy step.
 - **Website:** push the rebuilt standalone file
   (`installer-website/dist/ig-mcp-bridge-standalone.html`) to `main` →
   GitHub Pages republishes it automatically (a few minutes).
-- **Bridge on the user's PC:** no auto-update in v1. An update means
-  downloading the new program file and running it from anywhere.
-  Settings (`config.json`, `.env`, relay identity, startup mode) live
-  in the per-user settings folder, **not** next to the program file,
-  so they survive updates and folder moves; a legacy beside-the-file
-  config is migrated (copied, never overwritten) on first run. Never
-  ask the user to reconnect Instagram after an update unless the
-  token itself expired.
-- **Future (after v1):** the bridge checks its own version against the
+- **Bridge on the user's PC:** no auto-update yet. An update means
+  installing the new desktop app over the old one (same install path,
+  so AI client entries keep working). Settings (`config.json`,
+  `.env`, relay identity, startup mode) live in the per-user settings
+  folder, **not** next to the program, so they survive updates; a
+  legacy beside-the-file config is migrated (copied, never
+  overwritten) on first run. Never ask the user to reconnect
+  Instagram after an update unless the token itself expired.
+- **Future:** the bridge checks its own version against the
   latest GitHub release and tells the user an update is available —
   it never updates itself silently.
 - **Database:** schema changes go through a new numbered migration
@@ -500,18 +628,28 @@ package.json / tsconfig.json
 .env.example / .gitignore
 wake-helper.js            tiny wake listener (no dependencies)
 uninstall.html            uninstall Step 1 + Step 2 page (localhost only)
-INSTALL.md                one-click installer plan (Windows / Mac / Linux)
+INSTALL.md                install guide (desktop app + single-file + developers)
+LOCAL-AI.md               LM Studio / Open WebUI / Ollama / your own agent guide
 SECURITY.md               launch security checklist (code signing = blocker)
 INSTALLER-STEPS.md        steps for the installer website
-scripts/package.sh        builds dist-package/ installer payload
-release-v1.0.0/           v1.0.0 release files (published on GitHub Releases) + MANIFEST.md
+desktop/                  Tauri v2 desktop shell + sidecar build (see desktop/README.md)
+backend/                  hosted backend (one-click OAuth, temp media, web-AI relay)
+.github/workflows/        desktop CI: build installers + publish GitHub Release
+scripts/package.sh        builds dist-package/ installer payload (developers)
+scripts/check-versions.mjs version guard (every version in the repo must match)
 .private/                 NEVER committed: code-signing private key + GPG keyring (local only)
 src/config.ts             .env / config.json loading, app-data settings folder + legacy migration, dry-run flag
+src/version.ts            the one bridge version (serverInfo, dashboard, --help)
+src/local-ai.ts           Local AI copy-paste configs (LM Studio / generic / HTTP / mcpo / examples)
+src/gui.ts                local dashboard (127.0.0.1, per-launch token)
+src/ai-clients.ts         one-click Add/Remove for installed AI tools
+src/relay.ts              web-AI relay client (Claude.ai / ChatGPT / Gemini)
+src/token-store.ts        OS credential store (DPAPI / Keychain / Secret Service)
 src/validate.ts           size / duration / caption / schedule checks
 src/instagram.ts          Meta Graph API client
-src/tools.ts              the 12 MCP tools (8 posting/reading + request_uninstall + set_startup_mode + list_accounts + set_default_account)
+src/tools.ts              the 14 MCP tools (8 posting/reading + request_uninstall + set_startup_mode + list_accounts + set_default_account + bridge_status + transfer_access)
 src/startup.ts            set_startup_mode logic: confirm gate, per-OS wake+relay auto-start entries, status
-src/uninstall.ts          one-time uninstall token + performUninstall()
+src/uninstall.ts          one-time uninstall token + clean uninstall
 src/uninstall-server.ts   serves uninstall.html on 127.0.0.1:8790
 src/index.ts              stdio + HTTP entry, --help / --list-tools, idle-off
 ```

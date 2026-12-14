@@ -60,6 +60,17 @@ if (!secret) {
 let child = null;
 let startedAt = null;
 
+// Master power switch (config.json bridge_enabled, default ON):
+// fresh read per request so flipping it in the app applies here at once.
+function bridgeEnabled() {
+  try {
+    const cfg = JSON.parse(readFileSync(join(dir, "config.json"), "utf-8"));
+    return !(cfg.bridge_enabled === false || cfg.bridge_enabled === "false" || cfg.bridge_enabled === 0);
+  } catch {
+    return true; // missing/corrupt config = back-compat default ON
+  }
+}
+
 function isRunning() {
   return child !== null && child.exitCode === null;
 }
@@ -135,7 +146,8 @@ const server = createServer(async (req, res) => {
   };
   try {
     if (req.method === "GET" && req.url === "/status") {
-      return send(200, { ok: true, running: isRunning(), uptime_seconds: startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0, idle_timeout_minutes: IDLE_MIN });
+      const enabled = bridgeEnabled();
+      return send(200, { ok: true, bridge_enabled: enabled, enabled, running: isRunning(), uptime_seconds: startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0, idle_timeout_minutes: IDLE_MIN });
     }
     if ((req.method === "POST" && req.url === "/wake") || (req.method === "POST" && req.url === "/stop")) {
       const ip = req.socket.remoteAddress || "unknown";
@@ -146,6 +158,9 @@ const server = createServer(async (req, res) => {
         return send(401, { ok: false, error: "Wrong or missing wake token." });
       }
       noteWakeSuccess(ip);
+      if (req.url === "/wake" && !bridgeEnabled()) {
+        return send(403, { ok: false, bridge_enabled: false, error: "Bridge is OFF — open the Instagram Posting MCP Bridge app and turn it on, then try again." });
+      }
       return send(200, req.url === "/wake" ? startBridge() : stopBridge());
     }
     return send(404, { ok: false, error: "Use GET /status, POST /wake, or POST /stop." });

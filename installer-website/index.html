@@ -191,7 +191,7 @@
           <div class="section-block">
             <h2 class="h-sm">Where things stand today</h2>
             <div class="grid grid-4">
-              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 12 tools</h3><p>The MCP server and its 12 tools are written and tested.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 14 tools</h3><p>The MCP server and its 14 tools are written and tested.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.0.0</h3><p>Single-file downloads are published on GitHub. Unsigned on Windows; self-signed certificate. SmartScreen / Gatekeeper may still warn.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Startup mode tool</h3><p><code>set_startup_mode</code> is built and tested. Your AI can switch modes any time, after your Yes.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-warn">Not done yet</span><h3>Scans</h3><p>VirusTotal and Defender scans will be run before release.</p></div>
@@ -262,12 +262,14 @@
                   <div>
                     <strong>Please read this before you download.</strong>
                     <p>This bridge is made by a single student with no money for a paid signing certificate, so the program is unsigned and your system will warn you. That warning is expected — but only run the file after the checksum check below matches.</p>
-                    <p><strong>Do not import any self-signed certificate into your trusted root store.</strong> We used to describe that step; we removed it. It is a big trust decision, it does not remove the SmartScreen/Gatekeeper warning, and you should never do it for a small tool like this. The checksum is the check that matters.</p>
+                    <p><strong>Do not import any self-signed certificate into your trusted root store.</strong> We used to describe that step; we removed it. It is a big trust decision, it does not remove the SmartScreen/Gatekeeper warning, and you should never do it for a small tool like this. The checksum + GPG signature are the checks that matter.</p>
+                    <p><strong>Download only from official sources</strong> — our GitHub Release or TubeMarket listing. Never from a file-sharing link, DM, ad, or re-upload site. A modified copy cannot be fully prevented for an unsigned app; the checksum and signature below are your proof the file is genuine.</p>
                   </div>
                 </div>
                 <ol class="num-list">
-                  <li><h4>Download the program file and SHA256SUMS</h4><p>Both from the same official GitHub release page (step 3 links them), into the same folder.</p></li>
+                  <li><h4>Download the program file, SHA256SUMS, its signature and the public key</h4><p>All from the same official GitHub release page (step 3 links them) or our TubeMarket listing, into the same folder: the program file, <code>SHA256SUMS</code>, <code>&lt;file&gt;.asc</code> and <code>RELEASE-SIGNING-KEY.asc</code>.</p></li>
                   <li><h4>Check the SHA-256 checksum</h4><p>Windows (PowerShell): <code>Get-FileHash .\instagram-mcp-bridge-v1.0.0-win-x64.exe</code> and compare with the line in SHA256SUMS. macOS/Linux: <code>shasum -a 256 &lt;file&gt;</code> (or <code>sha256sum -c SHA256SUMS</code> on Linux) and compare. If it does not match, do not run the file — download again from the official page.</p></li>
+                  <li><h4>Verify the GPG signature</h4><p><code>gpg --import RELEASE-SIGNING-KEY.asc</code>, confirm the fingerprint is <code>ECF44331323480946DE8CA701DD0739257C2E032</code> (ed25519/1DD0739257C2E032), then <code>gpg --verify &lt;file&gt;.asc &lt;file&gt;</code>. "Good signature" from that fingerprint means the genuine file. Optionally paste the SHA-256 hash into VirusTotal search to see the scan report for exactly this file.</p></li>
                   <li><h4>Expect the unsigned warning</h4><p>Windows SmartScreen: More info → Run anyway. macOS Gatekeeper: right-click → Open, or System Settings → Privacy &amp; Security → Open Anyway. Only after the checksum matched.</p></li>
                   <li><h4>Do not expect a window</h4><p>The program is an MCP server with no screen. Double-clicking starts it silently and it exits after 5 minutes idle — that is normal. Your AI launches it after step 5.</p></li>
                 </ol>
@@ -301,7 +303,7 @@
                     <ul class="plain-list">
                       <li><strong>Windows:</strong> the file is not signed with a paid certificate, so SmartScreen will warn ("Windows protected your PC"). Check the file name and the SHA-256 checksum, then choose More info → Run anyway. Do not import any self-signed certificate into your trusted root store — verify the checksum instead (step 2).</li>
                       <li><strong>macOS:</strong> the file is not signed with an Apple Developer ID and not notarised, so Gatekeeper will block it at first ("cannot be opened because the developer cannot be verified"). Right-click the file and choose Open, or use System Settings → Privacy &amp; Security → Open Anyway.</li>
-                      <li><strong>Testing:</strong> all four files were built from the same code and their formats were checked (Windows .exe, macOS binaries, Linux binary), but none of them has been run on a real Windows PC, Mac, or Linux desktop yet — the Linux file still needs its first live run. Run it, check it lists 12 tools, and only then trust it.</li>
+                      <li><strong>Testing:</strong> all four files were built from the same code and their formats were checked (Windows .exe, macOS binaries, Linux binary), but none of them has been run on a real Windows PC, Mac, or Linux desktop yet — the Linux file still needs its first live run. Run it, check it lists 14 tools, and only then trust it.</li>
                       <li><strong>What the file is:</strong> a single program (the bridge) with Node.js inside. It does not install Start-menu shortcuts and it does not set up auto-start by itself — your AI can switch startup mode for you later with <code>set_startup_mode</code>. A full one-click installer (with shortcuts and auto-start) still needs a Windows/Mac build machine.</li>
                     </ul>
                   </div>
@@ -523,7 +525,7 @@
             <div class="card reveal">
               <span class="badge badge-ok">What we use</span>
               <h3>Free route: self-signed</h3>
-              <p>Release files carry SHA-256 checksums (and GPG signatures) published on the release page. Verify the checksum before running — that is the trust check. Do not import any self-signed certificate into your trusted root store.</p>
+              <p>Release files carry SHA-256 checksums (<code>SHA256SUMS</code>) and detached GPG signatures (<code>&lt;file&gt;.asc</code> for every file, signed with ed25519/1DD0739257C2E032, fingerprint <code>ECF44331323480946DE8CA701DD0739257C2E032</code>) published on the release page. Download only from our GitHub Release or TubeMarket listing, verify the checksum and signature before running — that is the trust check. Do not import any self-signed certificate into your trusted root store.</p>
             </div>
             <div class="card reveal">
               <span class="badge">Not used</span>
@@ -651,7 +653,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
               <span class="badge badge-planned">Will be signed</span>
             </div>
             <div class="status-row reveal">
-              <div class="status-main"><h3>VirusTotal scan</h3><p>Not done yet. The installer will be scanned and the report will be linked here.</p></div>
+              <div class="status-main"><h3>VirusTotal scan</h3><p>Check any download yourself: paste its SHA-256 hash (from SHA256SUMS) into VirusTotal search to see the report for exactly that file. Report links are recorded in each release's notes after the maintainer's signing step.</p></div>
               <span class="badge badge-planned">Will be scanned</span>
             </div>
             <div class="status-row reveal">

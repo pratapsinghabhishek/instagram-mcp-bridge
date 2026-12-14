@@ -356,7 +356,9 @@ test("end-to-end: backend + GUI relay + web-AI OAuth/MCP, revoke, offline 503", 
   assert.equal(init.status, 200, init.text);
   assert.equal(init.j.id, 2);
   assert.equal(init.j.result.serverInfo.name, "instagram-posting-bridge");
-  assert.match(init.j.result.instructions, /explicitly approves/);
+  assert.match(init.j.result.instructions, /approval mode is currently "ask"/);
+  assert.match(init.j.result.instructions, /user_approved:true/);
+  assert.match(init.j.result.instructions, /not controlled by the bridge/);
   assert.match(init.j.result.instructions, /Read tools/);
 
   // tools/list through the relay: annotations on every tool.

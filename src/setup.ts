@@ -664,7 +664,7 @@ export async function completeSetup(
       { igUserId: chosen.igUserId, igUsername: verified.username, accessToken: token, expiresAt },
     );
     upsertEnvFile(envPath, { IG_USER_ID: chosen.igUserId, IG_DRY_RUN: "false" });
-    log("Live mode on (posts still need your approval each time).");
+    log("Live mode on (posting follows your approval mode: ask by default, draft, or auto with your consent).");
     if (usingDefaultPaths) {
       setForceTokenMigration(true);
       for (const r of migratePlaintextTokens()) log(`Token storage (${r.account_id}): ${r.detail}`);

@@ -11,7 +11,7 @@
  *   POST /api/request  { reason }    create a one-time token, return the page URL
  *                                     (used by the tray app; the MCP tool does the
  *                                     same thing via createUninstallRequest)
- *   POST /api/uninstall { token, delete_token, feedback_reason, feedback_text,
+ *   POST /api/uninstall { token, keep_settings, feedback_reason, feedback_text,
  *                         clicked_final_button: true }
  *                                     ONLY this call removes anything, and only
  *                                     with a valid, unused, unexpired token.
@@ -35,7 +35,7 @@ import {
   createUninstallRequest,
   isValidUninstallToken,
   consumeUninstallToken,
-  performUninstall,
+  performCleanUninstall,
   uninstallPagePath,
 } from "./uninstall.js";
 import { getSharedRelay } from "./relay.js";
@@ -111,13 +111,13 @@ const server = createServer(async (req, res) => {
           relayDisable = d.warning ? "failed" : "disabled";
         }
       } catch { relayDisable = "failed"; }
-      const result = performUninstall({
+      const result = await performCleanUninstall({
         relayDisable,
-        deleteToken: body.delete_token !== false,
+        keepSettings: body.keep_settings === true || body.delete_token === false,
         feedbackReason: typeof body.feedback_reason === "string" ? body.feedback_reason : "",
         feedbackText: typeof body.feedback_text === "string" ? body.feedback_text : "",
       });
-      send(res, 200, { ok: true, message: THANK_YOU_MESSAGE, removed: result.removed, kept: result.kept, feedback_recorded: result.feedbackRecorded });
+      send(res, 200, { ok: result.ok, message: THANK_YOU_MESSAGE, removed: result.removed, kept: result.kept, errors: result.errors, feedback_recorded: result.feedbackRecorded });
       // Let the response flush, then exit so the installer can remove the folder.
       setTimeout(() => process.exit(0), 500);
       return;

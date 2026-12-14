@@ -1,12 +1,62 @@
-# INSTALL.md — One-click installer plan (launch / public ready)
+# INSTALL.md — Install guide (desktop app v1.1.0)
 
 > **For normal users: you do NOT need to run any command.**
-> Download the program file for your computer, put it in its own
-> folder, double-click it. The `npm` / `node` commands below are
-> only for developers. They are in the "Advanced / developers"
-> section at the bottom of this file.
+> Download the desktop app for your computer from the GitHub Release
+> and install it (below). The `npm` / `node` commands in this file
+> are only for developers, in the "Advanced / developers" section at
+> the bottom.
 
-## Release v1.0.0 — what is real (2026-12-05)
+## Release v1.1.0 — desktop app (current)
+
+v1.1.0 is a real desktop app (Tauri v2 shell + the bridge core as a
+sidecar — see `desktop/README.md`), built natively in CI
+(`.github/workflows/desktop.yml`: `windows-latest`, `macos-15`
+arm64, `macos-15-intel` x64) and published to the GitHub Release
+with `SHA256SUMS` + `RELEASE-SIGNING-KEY.asc` on pushes to `main`
+and on version tags. **Download only from official sources** — this
+GitHub Release or our TubeMarket listing, never a file-sharing link,
+DM, ad, or re-upload site.
+
+- **Windows x64:** `Instagram Bridge_1.1.0_x64-setup.exe` (NSIS,
+  per-user install, no admin password). Always creates a Desktop
+  icon, a Start Menu entry, and a Settings → Apps entry.
+- **macOS Apple Silicon:** `Instagram Bridge_1.1.0_aarch64.dmg` —
+  drag **Instagram Bridge** into **Applications**.
+- **macOS Intel:** `Instagram Bridge_1.1.0_x64.dmg` — same.
+- **Linux:** no desktop installer yet; the single-file program below
+  (or source) is the Linux route for now.
+
+**Honest limits of v1.1.0 — do not soften these:**
+- The Windows installer is **unsigned** and the macOS app is
+  **ad-hoc signed, not notarised** (no paid certificates) —
+  SmartScreen / Gatekeeper WILL warn on first launch. Verify the
+  SHA-256 checksum against `SHA256SUMS` first (PowerShell
+  `Get-FileHash` / Terminal `shasum -a 256`) and the detached GPG
+  signature (`gpg --import RELEASE-SIGNING-KEY.asc`, fingerprint
+  `ECF44331323480946DE8CA701DD0739257C2E032`, then `gpg --verify <file>.asc <file>`);
+  only if both pass,
+  Windows **More info → Run anyway**, Mac **right-click → Open →
+  Open**. **Never import a certificate** or disable
+  Gatekeeper/SmartScreen — we will never ask you to.
+- The CI installers have **not been installed on a real Windows PC
+  or Mac yet**. First real-machine install must be watched end to
+  end (install → connect Instagram → connect one local AI + one web
+  AI → dry-run post → real post → power off/on → uninstall clean).
+- Settings live in the per-user settings folder (below), not next to
+  the app, so updating keeps your connection. The app's install path
+  must stay the same across updates — AI client configs point at the
+  sidecar inside it.
+- VirusTotal: paste the installer's SHA-256 hash (from
+  `SHA256SUMS`) into VirusTotal search to see the report for exactly
+  that file; the maintainer records report links in the release
+  notes after each release's local signing step
+  (`scripts/sign-release.sh`). No Defender submission yet. No Meta
+  App Review yet — other users use the guided --setup (own Meta
+  App) until it passes.
+- The bridge has **14 tools** (`--list-tools` prints them, including
+  `bridge_status` and `transfer_access`).
+
+## Release v1.0.0 — single-file programs (historical, 2026-12-05)
 
 v1.0.0 ships as **single-file programs** (Node SEA — the bridge with
 Node.js 20.20.2 built in), published on GitHub Releases. Full list,
@@ -36,7 +86,7 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
 - All four files were built on Linux and their formats were checked,
   but **none has been run on a real Windows PC, Mac, or Linux
   desktop yet** — the Linux file still needs its first live run.
-  Run it, check it lists 12 tools, and only then trust it.
+  Run it, check it lists 14 tools, and only then trust it.
 - The wake helper (`wake-helper.js`) is NOT in the download — it
   needs Node.js to run. It ships in the developer payload
   (`dist-package/`) instead. `uninstall.html` IS in the release —
@@ -44,7 +94,7 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
 - No VirusTotal / Defender scan submissions yet. No Meta App
   Review yet — other users use the guided --setup (own Meta App) until it passes.
 
-## The user flow (non-tech, one click)
+## The user flow (v1.0.0 single-file program; desktop-app users see the top of this file)
 
 1. Open the installer website in Chrome (or any browser).
 2. Pick your computer: **Windows** / **Mac** / **Linux**.
@@ -77,7 +127,7 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
    (127.0.0.1) and closes itself after 15 minutes idle; keep the
    small console window open while using it. Tech users: `--status`
    is the terminal screen, `--gui` forces the dashboard,
-   `--list-tools` prints the 12 tools.
+   `--list-tools` prints the 14 tools.
    With no settings it runs in dry-run mode (safe — nothing is
    posted). Your settings (`config.json`, `.env`) live in a per-user
    settings folder — Windows: `%APPDATA%\InstagramPostingBridge`;
@@ -94,11 +144,10 @@ checksums and signatures: `release-v1.0.0/MANIFEST.md`.
    and add the bridge to your AI's MCP config (see "How to connect
    your AI"). After that, just tell your AI "post this reel".
 
-Note: a full wrapped installer (shortcuts, auto-start question at
-install, uninstall entry in Settings → Apps) is still to come — it
-needs a Windows build for Inno Setup and a Mac for the .dmg. Until
-then the download is the single program file above, and your AI
-handles startup mode and uninstall for you.
+Note: the flow above is the v1.0.0 single-file flow. In v1.1.0 the
+wrapped desktop installer exists (NSIS on Windows with shortcuts +
+Settings → Apps entry, DMG on macOS — see the top of this file);
+Linux still uses the single program file.
 
 ## What v1.0.0 ships (only what is needed)
 
@@ -138,37 +187,34 @@ handles startup mode and uninstall for you.
   was attempted via `osslsigncode` but the package could not be
   installed from apt in this VM — blocked, not faked.
 
-### Windows — Inno Setup (recommended) or NSIS (NOT built yet)
-- A wrapped installer is still to come: Inno Setup script
-  (`installer/windows/setup.iss`, to be added with the signed build)
-  would wrap the payload + a bundled Node 20 LTS runtime
-  (from nodejs.org, `node-v20.x-win-x64.zip`, `node.exe` only) into
-  `InstagramMCPBridgeSetup.exe`.
-- What it would do: copies files to `%LOCALAPPDATA%\Instagram MCP Bridge`,
-  creates Start Menu shortcuts ("Instagram MCP Bridge", "Uninstall"),
-  asks the auto-start question and, if chosen, writes the Run value
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\InstagramMCPBridge`
-  pointing at the wake helper, and registers the uninstaller
-  (`unins000.exe`) so Settings → Apps can remove it.
-- UAC: the installer asks for elevation once (Yes/No). The bridge
-  itself never needs admin rights to run.
-- **Code signing is required before public launch** (see SECURITY.md).
-  An unsigned `.exe` shows a Windows SmartScreen warning ("Windows
-  protected your PC" → "More info" → "Run anyway"). That is expected
-  for a new, unsigned app — it is not a virus warning, but most users
-  will stop there, so do not launch publicly without a certificate.
+### Windows — NSIS desktop installer (v1.1.0, built in CI)
+- Tauri v2 shell + Node SEA sidecar core, bundled as a per-user NSIS
+  installer (`desktop/src-tauri/tauri.conf.json`,
+  `installMode: currentUser` — no admin/UAC prompt). CI builds it on
+  `windows-latest` with Node 22; icons are generated in CI by
+  `desktop/scripts/make-icons.py` (Pillow) and are not committed.
+- Always creates a Desktop icon and Start Menu entry, registers in
+  Settings → Apps, and its pre-uninstall hook cleans AI-client
+  entries, auto-start and settings (keep-settings is an explicit
+  opt-in, off by default).
+- **Code signing is still required before a zero-warning public
+  launch** (see SECURITY.md). The unsigned installer shows a Windows
+  SmartScreen warning ("Windows protected your PC" → verify checksum
+  → "More info" → "Run anyway"). That is expected for a new,
+  unsigned app — it is not a virus warning.
 
-### macOS — .dmg (NOT built yet)
-- Payload + bundled Node 20 macOS binary → `InstagramMCPBridge.dmg`
-  with the app dragged to `/Applications`.
-- Apple Developer ID signing + notarisation (`notarytool`) are required
-  before public launch, or Gatekeeper will block it ("cannot be opened
-  because the developer cannot be verified"). Same idea as Windows
-  code signing, different store. Needs a Mac ($99/yr Developer
-  Program) — not bought.
-- Auto-start (if chosen): a `LaunchAgent` plist at
-  `~/Library/LaunchAgents/com.instagram-mcp-bridge.plist` that runs
-  the wake helper at login.
+### macOS — .dmg desktop app (v1.1.0, built in CI)
+- Tauri v2 shell + Node SEA sidecar core in an `.app`, shipped as
+  separate arm64 (`macos-15` runner) and x64 (`macos-15-intel`
+  runner) DMGs; drag the app to `/Applications`.
+- Ad-hoc signed (`signingIdentity: "-"`), **not notarised**: Apple
+  Developer ID signing + notarisation (`notarytool`, $99/yr Developer
+  Program — not bought) are required before a zero-warning launch,
+  or Gatekeeper blocks first launch ("cannot be opened because the
+  developer cannot be verified" → verify checksum → right-click →
+  Open).
+- Start at Login and the wake/relay auto-start entries are managed
+  from the app/dashboard (user-level LaunchAgents, no admin).
 
 ### Linux — .deb and AppImage (NOT built yet)
 - `.deb` (Debian/Ubuntu): installs to `/opt/instagram-mcp-bridge`,
@@ -235,6 +281,15 @@ Open the dashboard (double-click the program) → **Connect your AI**:
   with Auto-start ON, the relay reconnects after a reboot. Claude.ai
   is the most reliable; ChatGPT posting may need a paid plan; Gemini
   custom MCP is officially limited and may not appear.
+- **Local AI / your own agent:** LM Studio (0.3.17+, copy the config
+  into `~/.lmstudio/mcp.json`), Open WebUI (0.6.31+, native
+  Streamable HTTP at `http://127.0.0.1:8788/mcp` with your
+  `MCP_SECRET_TOKEN` as Bearer — Docker uses
+  `host.docker.internal`; older versions via `uvx mcpo …`), Ollama
+  routes (Ollama itself is not an MCP host — use Open WebUI, goose,
+  or your own code), generic stdio config, and minimal Python/JS
+  agent examples. Copy buttons are in the dashboard; full guide:
+  **LOCAL-AI.md**.
 - **Any other AI:** copy the prompt card to your AI (it writes the
   caption, you paste it into the dashboard post form), or copy the
   manual MCP config block into any MCP tool yourself.
@@ -277,16 +332,20 @@ README.md ("Switch startup mode any time") and `src/startup.ts`.
    otherwise it is kept so reinstalling reconnects instantly. Your
    Instagram posts stay on Instagram.
 
-In v1.0.0 there is no Settings → Apps entry (no wrapped installer
-yet) — after the two steps above, delete the program file and its
-folder by hand.
+In v1.1.0, Windows uninstalls from Settings → Apps → **Instagram
+Bridge** (default deletes everything, keep-settings is opt-in) and
+macOS from the tray menu's **Uninstall Instagram Bridge…** followed
+by dragging the app to the Trash (see `desktop/README.md`). The
+two-step flow above remains for the dashboard/AI route and the
+single-file program; for v1.0.0 single-file installs, delete the
+program file and its folder by hand afterwards.
 
 ## Advanced / developers (this is the only place with commands)
 
 ```bash
 npm install
 npm run build
-node dist/index.js --list-tools   # the 12 tools, no token needed
+node dist/index.js --list-tools   # the 14 tools, no token needed
 npm run start:dry-run             # safe test, stdio mode, no real call
 npm run package                   # build dist-package/ installer payload
 npm run uninstall-server          # serve the uninstall page on localhost

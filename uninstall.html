@@ -52,8 +52,8 @@
     <button type="button" class="reason" data-reason="Other">Other</button>
   </div>
   <textarea id="feedbackText" placeholder="Anything else you want to tell us? (optional)"></textarea>
-  <label class="check"><input type="checkbox" id="deleteToken" checked> <span>Also delete my Instagram token and settings (.env, config.json, wake secret). <span class="small">Recommended — otherwise your token stays on this PC.</span></span></label>
-  <p class="small">What will be removed: the bridge + wake helper, auto-start, and (if ticked above) your token and settings. Your Instagram posts are not touched.</p>
+  <label class="check"><input type="checkbox" id="keepSettings"> <span>Keep my settings <span class="small">(your Instagram token and config stay on this PC, so reinstalling reconnects instantly)</span></span></label>
+  <p class="small">What will be removed: the bridge entry from your AI tools, auto-start (wake helper, web relay, desktop shell), web-AI access on the server, and — unless you tick "Keep my settings" — your token and settings folder. Your Instagram posts are not touched.</p>
   <div class="btns">
     <button class="primary" id="finalBtn" type="button">Uninstall</button>
     <button class="secondary" id="cancelBtn" type="button">Cancel</button>
@@ -111,7 +111,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         token: token,
-        delete_token: document.getElementById("deleteToken").checked,
+        keep_settings: document.getElementById("keepSettings").checked,
         feedback_reason: selectedReason,
         feedback_text: document.getElementById("feedbackText").value,
         clicked_final_button: true

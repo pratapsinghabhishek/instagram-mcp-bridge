@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Main window only. The dashboard is served by our own loopback sidecar (token-gated), so IPC is granted to that origin and nothing else. Shell spawn/kill and autostart changes happen in Rust, not from JS, so no plugin permissions are exposed to the page beyond core defaults.",
+  "identifier": "default",
+  "permissions": [
+    "core:default"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*"
+    ]
+  },
+  "windows": [
+    "main"
+  ]
+}

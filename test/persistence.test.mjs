@@ -274,7 +274,7 @@ test("uninstall: both entries removed; settings only deleted on explicit tick", 
   assert.ok(r.kept.some((x) => /could not be revoked/.test(x)));
 });
 
-test("uninstall Windows: both Run values deleted via reg", () => {
+test("uninstall Windows: wake + relay + shell Run values deleted via reg", () => {
   const calls = [];
   const home = tmp("uninstall-win");
   const settings = tmp("uninstall-win-settings");
@@ -284,8 +284,8 @@ test("uninstall Windows: both Run values deleted via reg", () => {
     runCommand: (file, args) => calls.push([file, ...args]),
   });
   assert.equal(r.ok, true);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(calls.map((c) => c[4]), ["InstagramMCPBridge", "InstagramMCPBridgeRelay"]);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => c[4]), ["InstagramMCPBridge", "InstagramMCPBridgeRelay", "InstagramMCPBridgeShell"]);
   assert.ok(calls.every((c) => c[0] === "reg" && c[1] === "delete"));
 });
 

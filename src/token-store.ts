@@ -162,3 +162,30 @@ export function storedTokenFromEntry(entry: Record<string, unknown>): StoredToke
   }
   return null;
 }
+
+/**
+ * Delete one stored token from the OS store (clean uninstall).
+ * Keychain / Secret Service entries are removed via the OS CLI.
+ * DPAPI has no store entry — the ciphertext lives in config.json,
+ * so deleting the settings folder is the deletion; this is a no-op
+ * success. Deliberately ignores BRIDGE_TOKEN_STORE=off: an entry
+ * created earlier must still be removable during uninstall.
+ * Returns false on failure (entry may remain — caller reports it).
+ */
+export function deleteStoredToken(stored: StoredToken): boolean {
+  try {
+    if (stored.kind === "dpapi") return true;
+    if (stored.kind === "keychain") {
+      const accountId = stored.storedValue.replace(/^keychain:/, "");
+      if (!accountId) return false;
+      runner("security", ["delete-generic-password", "-s", SERVICE, "-a", accountId], "");
+      return true;
+    }
+    const accountId = stored.storedValue.replace(/^secret-service:/, "");
+    if (!accountId) return false;
+    runner("secret-tool", ["clear", "service", SERVICE, "account", accountId], "");
+    return true;
+  } catch {
+    return false;
+  }
+}

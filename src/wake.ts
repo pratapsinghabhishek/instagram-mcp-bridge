@@ -14,10 +14,24 @@
  * Security (unchanged from wake-helper.js): wake/stop need the wake
  * secret (WAKE_SECRET env/.env or the .wake-secret file in the
  * settings folder, generated 0600 if absent); 5 wrong tokens from one IP
- * block that IP for 60s; /status reveals only running/uptime; the
- * Instagram token is never held here. Listens on all interfaces so
- * Tailscale can reach it — never expose the PC to the public
- * internet directly.
+ * block that IP for 60s; /status reveals only running/uptime and
+ * whether the master power switch is on; the Instagram token is
+ * never held here. Listens on all interfaces so Tailscale can reach
+ * it — never expose the PC to the public internet directly.
+ *
+ * SCHEDULED STORIES: the wake helper holds no Instagram token and
+ * cannot post itself, but it checks the local scheduled-story queue
+ * (config.json) every minute and spawns the full bridge when a
+ * story is due — the bridge's own ticker then publishes it. That
+ * is what makes a scheduled story go out on time with the
+ * dashboard closed, as long as auto-start is on and the PC is on.
+ * While the master switch is OFF nothing is spawned (the story
+ * stays queued and publishes late after turn-on).
+ *
+ * MASTER POWER: /wake is refused while bridge_enabled is false in
+ * config.json (fresh read per request — flipping it in the app takes
+ * effect here immediately). /stop still works while OFF: stopping
+ * is always safe.
  */
 import { createServer, type Server } from "node:http";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -25,6 +39,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { configDir, config, ensureParentDir, installDir, isSingleExecutable } from "./config.js";
+import { isBridgeEnabled, BRIDGE_OFF_ERROR, SCHEDULED_POSTS_CAVEAT } from "./power.js";
+import { hasDueScheduledStory } from "./scheduled-stories.js";
 
 /** How to launch the full bridge in HTTP mode from this install. */
 export function bridgeHttpCommand(dir: string = installDir()): { file: string; args: string[] } {
@@ -37,6 +53,8 @@ export interface WakeOptions {
   dir?: string;
   /** Test seam: replace the bridge spawn. */
   spawnBridge?: () => ChildProcess;
+  /** Scheduled-story due-check interval (default 60s; tests shorten it). */
+  storyCheckMs?: number;
   log?: (msg: string) => void;
 }
 
@@ -101,8 +119,11 @@ export function startWakeHelper(opts: WakeOptions = {}): Server {
     };
     try {
       if (req.method === "GET" && req.url === "/status") {
+        const bridgeEnabled = isBridgeEnabled(join(dir, "config.json"));
         return send(200, {
           ok: true,
+          bridge_enabled: bridgeEnabled,
+          enabled: bridgeEnabled,
           running: isRunning(),
           uptime_seconds: startedAt ? Math.floor((Date.now() - startedAt) / 1000) : 0,
           idle_timeout_minutes: idleMin,
@@ -117,6 +138,9 @@ export function startWakeHelper(opts: WakeOptions = {}): Server {
           return send(401, { ok: false, error: "Wrong or missing wake token." });
         }
         failed.delete(ip);
+        if (req.url === "/wake" && !isBridgeEnabled(join(dir, "config.json"))) {
+          return send(403, { ok: false, bridge_enabled: false, error: BRIDGE_OFF_ERROR, note: SCHEDULED_POSTS_CAVEAT });
+        }
         return send(200, req.url === "/wake" ? startBridge() : stopBridge());
       }
       return send(404, { ok: false, error: "Use GET /status, POST /wake, or POST /stop." });
@@ -124,6 +148,20 @@ export function startWakeHelper(opts: WakeOptions = {}): Server {
       return send(400, { ok: false, error: "Bad request body." });
     }
   });
+
+  // Scheduled-story due check: spawn the bridge (its ticker
+  // publishes the story). Never while OFF; never a second bridge.
+  const storyTimer = setInterval(() => {
+    try {
+      const cfg = join(dir, "config.json");
+      if (!isRunning() && isBridgeEnabled(cfg) && hasDueScheduledStory({ configPath: cfg })) {
+        log("[wake-helper] A scheduled story is due — starting the bridge to publish it.");
+        startBridge();
+      }
+    } catch { /* unreadable queue: next check retries */ }
+  }, opts.storyCheckMs ?? 60_000);
+  storyTimer.unref?.();
+  server.on("close", () => clearInterval(storyTimer));
 
   server.listen(port, "0.0.0.0", () => {
     const addr = server.address();

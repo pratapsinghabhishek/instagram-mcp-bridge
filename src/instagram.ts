@@ -151,6 +151,14 @@ export async function uploadResumableVideo(
   filePath: string,
 ): Promise<void> {
   const size = statSync(filePath).size;
+  // Open the stream eagerly: callers publish from an approval
+  // snapshot that is cleaned up as soon as the tool call returns,
+  // so the fd must exist before fetch starts consuming lazily.
+  const stream = createReadStream(filePath);
+  await new Promise<void>((resolve, reject) => {
+    stream.once("open", () => resolve());
+    stream.once("error", reject);
+  });
   let res: Response;
   try {
     res = await fetch(uploadUri, {
@@ -161,7 +169,7 @@ export async function uploadResumableVideo(
         file_size: String(size),
         "Content-Type": "application/octet-stream",
       },
-      body: createReadStream(filePath) as unknown as BodyInit,
+      body: stream as unknown as BodyInit,
       duplex: "half",
     } as RequestInit);
   } catch (e) {

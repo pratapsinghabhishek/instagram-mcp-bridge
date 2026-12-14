@@ -13,7 +13,8 @@
 #     An unsigned installer will show a Windows SmartScreen warning until
 #     the certificate + reputation are in place.
 #   - Not a bundled Node runtime yet. The final installer must bundle a
-#     Node 20 LTS runtime (see INSTALL.md) so non-tech users never install
+#     Node runtime (the desktop app sidecar already embeds Node 22; see
+#     INSTALL.md) so non-tech users never install
 #     Node themselves. This payload still needs Node 18+ on the machine
 #     that runs it — the start scripts check for it and say so in plain
 #     language if it is missing.
@@ -35,8 +36,8 @@ cp -r dist "$OUT/dist"
 cp wake-helper.js "$OUT/"
 cp uninstall.html "$OUT/"
 cp package.json "$OUT/"
-cp README.md INSTALL.md INSTALLER-STEPS.md SECURITY.md "$OUT/"
-cp .env.example "$OUT/"
+cp README.md INSTALL.md LOCAL-AI.md INSTALLER-STEPS.md SECURITY.md "$OUT/"
+cp .env.example RELEASE-SIGNING-KEY.asc "$OUT/"
 # Production dependencies only — no TypeScript toolchain in the payload.
 # (npm install --omit=dev needs a lockfile; use the existing node_modules
 #  as the source and prune dev packages if npm is available.)

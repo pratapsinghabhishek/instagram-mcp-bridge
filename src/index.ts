@@ -15,11 +15,24 @@
  *
  * Flags:
  *   --help        show usage and exit
- *   --list-tools  print the 12 tool names + descriptions, no token needed
+ *   --list-tools  print the tool names + descriptions, no token needed
  *   --dry-run     force dry-run mode (no real Instagram call)
  *   --http        Streamable HTTP mode instead of stdio
  *   --port N      HTTP port (default from MCP_HTTP_PORT / 8788)
  *   --relay       headless web-AI relay poll loop only (auto-start)
+ *   --desktop     GUI mode for the desktop (Tauri) shell: no idle
+ *                 auto-shutdown, GUI close does not stop the relay
+ *   --uninstall-cleanup [--keep-settings]
+ *                 sidecar clean uninstall for the desktop shell:
+ *                 removes AI client entries + auto-start (wake /
+ *                 relay / shell), disables web relay server-side
+ *                 (best effort), deletes the settings folder and
+ *                 credential-store entries unless --keep-settings.
+ *                 Prints a JSON result; exit 0 clean, 2 partial/refused.
+ *   --print-url   with GUI mode: print exactly one stdout line,
+ *                 JSON {"url":...,"port":...}, once listening
+ *                 (the session token is inside the URL) — the
+ *                 desktop shell handshake; all other logs go to stderr
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -27,13 +40,17 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { config, credentialsStatus } from "./config.js";
 import { canCallLiveAny, migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
-import { registerTools, TOOL_NAMES } from "./tools.js";
+import { registerTools, TOOL_NAMES, postStoryCore } from "./tools.js";
+import { startScheduledStoryTicker } from "./scheduled-stories.js";
 import { startWakeHelper } from "./wake.js";
 import { startConnect } from "./connect.js";
 import { buildStatusText } from "./status.js";
 import { runSetupWizard } from "./setup.js";
 import { startGui } from "./gui.js";
-import { getSharedRelay, RELAY_MCP_INSTRUCTIONS } from "./relay.js";
+import { getSharedRelay, relayMcpInstructions } from "./relay.js";
+import { isBridgeEnabled } from "./power.js";
+import { performCleanUninstall } from "./uninstall.js";
+import { BRIDGE_VERSION } from "./version.js";
 
 const args = process.argv.slice(2);
 const isHttp = args.includes("--http");
@@ -49,10 +66,10 @@ if (!Number.isInteger(portVal) || portVal < (ephemeralOk ? 0 : 1) || portVal > 6
 const httpPort = portVal;
 
 const TOOL_DESCRIPTIONS: Record<string, string> = {
-  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover optional) — approval required first",
-  post_feed_image: "Publish a feed photo — approval required first",
-  post_story: "Publish a Story (image or video) — approval required first",
-  schedule_post: "Schedule a reel/image for a future time — approval required first",
+  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover optional) — follows the bridge approval mode (ask/draft need user_approved:true, auto publishes directly)",
+  post_feed_image: "Publish a feed photo — follows the bridge approval mode (ask/draft/auto)",
+  post_story: "Publish a Story (image or video) — follows the bridge approval mode (ask/draft/auto)",
+  schedule_post: "Schedule a reel/feed image (Meta) or story (local queue, PC + bridge must be running when due) — follows the bridge approval mode (ask/draft/auto)",
   list_posts: "List recent posts/reels (read-only)",
   get_post_insights: "Lifetime insights for one post (read-only)",
   get_account_insights: "Account totals/trends (read-only)",
@@ -61,10 +78,12 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   set_startup_mode: "Switch between auto-start and on-demand, any time, no reinstall — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) switches and saves it to config.json",
   list_accounts: "List the Instagram accounts the bridge can post to (id, username, default) — read-only, never shows tokens",
   set_default_account: "Change the default posting account — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) saves it to config.json",
+  bridge_status: "Check the master power switch (ON/OFF), approval mode (ask/auto/draft) and queued scheduled stories — read-only, works while OFF; scheduled Meta posts are not cancelled by turning it off",
+  transfer_access: "Request giving another AI bridge access — NEVER executes by itself; creates a pending request the user must approve in the bridge app GUI",
 };
 
 if (args.includes("--help")) {
-  console.log(`Instagram Posting MCP — local bridge v1
+  console.log(`Instagram Posting MCP — local bridge v${BRIDGE_VERSION}
 Temporary local server on your PC. No cloud server in v1.
 
 Usage:
@@ -72,12 +91,15 @@ Usage:
   node dist/index.js --http           HTTP mode on port ${httpPort} (remote AI via Tailscale)
   node dist/index.js --http --port N  HTTP mode on port N
   node dist/index.js --dry-run        force dry-run (no real Instagram call)
-  node dist/index.js --list-tools     print the 12 tools and exit
+  node dist/index.js --list-tools     print the tools and exit
   node dist/index.js --setup          guided setup with your OWN Meta App (~10-15 min, alternative)
   node dist/index.js --connect        one-click Connect Instagram (team/testers now, public after Meta App Review)
   node dist/index.js --wake           tiny wake listener for auto-start / remote AI
   node dist/index.js --gui            open the dashboard in your browser (also on double-click)
+  node dist/index.js --desktop        dashboard for the desktop shell (no idle shutdown, relay survives GUI close)
+  node dist/index.js --desktop --print-url  desktop mode + one JSON {"url","port"} line on stdout once listening
   node dist/index.js --relay          web-AI relay only, headless (for auto-start; enable web access in the dashboard first)
+  node dist/index.js --uninstall-cleanup [--keep-settings]  clean uninstall sidecar (desktop shell): AI entries + auto-start + settings; JSON result, exit 0/2
   node dist/index.js --status         terminal status + next steps (for tech users)
   node dist/index.js --store-tokens   move plain-text tokens into the OS credential store (verified, reversible by reconnecting)
   node dist/index.js --help           this help
@@ -115,6 +137,34 @@ let parked = false;
 function argValue(name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] ? args[i + 1] : undefined;
+}
+
+if (args.includes("--uninstall-cleanup")) {
+  // Sidecar for the desktop shell removing the app. Human intent is
+  // the shell's uninstall action — this is never reachable from an
+  // MCP tool. Relay disable is best-effort and happens before local
+  // secrets are deleted; the JSON result goes to stdout for the shell.
+  parked = true;
+  (async () => {
+    let relayDisable: "disabled" | "failed" | "not_enabled" = "not_enabled";
+    try {
+      const relay = getSharedRelay();
+      if (relay.status().enabled) {
+        const d = await relay.disable();
+        relayDisable = d.warning ? "failed" : "disabled";
+      }
+    } catch { relayDisable = "failed"; }
+    const result = await performCleanUninstall({
+      keepSettings: args.includes("--keep-settings"),
+      relayDisable,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    process.exit(result.ok ? 0 : 2);
+  })().catch((e: unknown) => {
+    console.log(JSON.stringify({ ok: false, errors: [e instanceof Error ? e.message : String(e)] }, null, 2));
+    process.exit(2);
+  });
+  setInterval(() => {}, 1 << 30); // park; cleanup owns the process
 }
 
 if (args.includes("--connect")) {
@@ -159,6 +209,10 @@ if (args.includes("--relay")) {
   // the loop immediately in that process). Auto-start entries must
   // NOT force-restart on clean exit, or this would respawn-loop.
   const relay = getSharedRelay();
+  if (!isBridgeEnabled()) {
+    console.log("[instagram-mcp-bridge] Bridge is OFF (master power switch), so the relay has nothing to do. Open the Instagram Posting MCP Bridge app and turn it on, then the relay will start. Exiting.");
+    process.exit(0);
+  }
   const st = relay.status();
   if (!st.enabled) {
     console.log("[instagram-mcp-bridge] Web AI access is OFF, so the relay has nothing to do. Open the dashboard (double-click the bridge), turn on Web AI access under Connect your AI, and the relay will start. Exiting.");
@@ -193,9 +247,22 @@ if (args.includes("--status")) {
   console.log(buildStatusText());
   process.exit(0);
 }
-if (args.includes("--gui") || (interactive && !isHttp && args.every((a) => a === "--dry-run"))) {
+const desktopMode = args.includes("--desktop");
+const printUrl = args.includes("--print-url");
+if (args.includes("--gui") || desktopMode || printUrl || (interactive && !isHttp && args.every((a) => a === "--dry-run"))) {
   parked = true;
-  startGui({ openBrowser: !args.includes("--no-open"), exitOnIdle: true })
+  startGui({
+    // Desktop shell shows the dashboard itself — don't also open a browser.
+    openBrowser: !desktopMode && !args.includes("--no-open"),
+    exitOnIdle: !desktopMode,
+    desktop: desktopMode,
+    // --print-url handshake: stdout carries exactly one JSON line, so
+    // every other GUI log line goes to stderr.
+    ...(printUrl ? { log: (m: string) => console.error(m) } : {}),
+  })
+    .then((handle) => {
+      if (printUrl) console.log(JSON.stringify({ url: handle.url, port: handle.port }));
+    })
     .catch((e: unknown) => {
       console.error("[instagram-mcp-bridge] Dashboard failed to start:", e instanceof Error ? e.message : String(e));
       process.exit(1);
@@ -218,13 +285,23 @@ function poke(): void {
 }
 
 const server = new McpServer(
-  { name: "instagram-posting-bridge", version: "1.0.0" },
-  { instructions: RELAY_MCP_INSTRUCTIONS },
+  { name: "instagram-posting-bridge", version: BRIDGE_VERSION },
+  { instructions: relayMcpInstructions() },
 );
-registerTools(server, { poke });
+registerTools(server, {
+  poke,
+  // Per-client auto-approve identity from MCP initialize clientInfo
+  // (known only after the client connects, hence a resolver).
+  client: () => server.server.getClientVersion()?.name,
+});
 
 async function main(): Promise<void> {
   armIdleTimer();
+  // Publish locally queued scheduled stories when due while this
+  // MCP process is running (GUI/relay/wake cover the other cases).
+  startScheduledStoryTicker((a) => postStoryCore(a), {
+    log: (m) => console.error(m),
+  });
   if (!isHttp) {
     const transport = new StdioServerTransport();
     await server.connect(transport);

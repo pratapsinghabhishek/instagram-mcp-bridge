@@ -71,18 +71,33 @@ import { join } from "node:path";
 import { configDir, config, ensureParentDir } from "./config.js";
 import { renameSyncWithFallback } from "./fs-utils.js";
 import { storeToken, retrieveToken, type StoredToken } from "./token-store.js";
-import { registerTools } from "./tools.js";
+import { registerTools, postStoryCore } from "./tools.js";
+import { approvalInstructions } from "./approval.js";
+import { runDueScheduledStories } from "./scheduled-stories.js";
+import { isBridgeEnabled, BRIDGE_OFF_ERROR } from "./power.js";
+import { BRIDGE_VERSION } from "./version.js";
 
-/** Sent to every MCP client in the initialize result. */
-export const RELAY_MCP_INSTRUCTIONS =
-  "Instagram Posting MCP Bridge. Before any posting or settings change, " +
-  "show the user the exact caption, hashtags, account and media, and only " +
-  "call the posting tool after the user explicitly approves. Read tools " +
-  "(list_posts, insights, list_accounts) are safe to call without approval. " +
-  "Post to exactly one account — the default, or the one the user named.";
+/**
+ * Sent to every MCP client in the initialize result. Built fresh
+ * per request so the approval-mode wording matches the mode the
+ * user has selected right now (enforcement fresh-reads anyway).
+ */
+export function relayMcpInstructions(configPath?: string): string {
+  return (
+    "Instagram Posting MCP Bridge. " +
+    approvalInstructions(configPath) +
+    " Before any settings change, show the user the exact change and only proceed after they approve. " +
+    "Read tools (list_posts, insights, list_accounts, bridge_status) are safe to call without approval. " +
+    "Post to exactly one account — the default, or the one the user named."
+  );
+}
+/** Back-compat snapshot (ask-mode wording); prefer relayMcpInstructions(). */
+export const RELAY_MCP_INSTRUCTIONS = relayMcpInstructions();
 
 export interface RelayStatus {
   enabled: boolean;
+  /** Master power switch (config.json bridge_enabled), fresh-read. When false the relay does not poll. */
+  bridgeEnabled: boolean;
   connected: boolean;
   /** ISO time of the last successful poll, or null. */
   lastPollAt: string | null;
@@ -117,6 +132,8 @@ export interface RelayOptions {
   log?: (msg: string) => void;
   /** Test seams. */
   sleepFn?: (ms: number) => Promise<void>;
+  /** How often a paused (bridge OFF) loop re-checks the master switch. Default 2000ms. */
+  powerPollMs?: number;
   randomFn?: () => number;
   nowFn?: () => number;
 }
@@ -128,7 +145,7 @@ interface RelayIdentity {
 }
 
 type RelayItem =
-  | { kind: "mcp"; id: string; body: string; headers?: Record<string, string> }
+  | { kind: "mcp"; id: string; body: string; headers?: Record<string, string>; client_name?: string; client_record_id?: string }
   | { kind: "approval"; id: string; client_name?: string; scope?: string; code?: string; expires_at?: string | number };
 
 class RelayHttpError extends Error {
@@ -218,6 +235,7 @@ export class RelayClient {
   private readonly sleepFn: (ms: number) => Promise<void>;
   private readonly randomFn: () => number;
   private readonly nowFn: () => number;
+  private readonly powerPollMs: number;
 
   private identity: RelayIdentity | null = null;
   private identityLoaded = false;
@@ -243,6 +261,7 @@ export class RelayClient {
     this.sleepFn = opts.sleepFn ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.randomFn = opts.randomFn ?? Math.random;
     this.nowFn = opts.nowFn ?? Date.now;
+    this.powerPollMs = opts.powerPollMs ?? 2000;
   }
 
   // --- config.json persistence -------------------------------------------
@@ -421,6 +440,7 @@ export class RelayClient {
     this.pruneApprovals();
     return {
       enabled: id?.enabled ?? false,
+      bridgeEnabled: isBridgeEnabled(this.configPath),
       connected: this.connected,
       lastPollAt: this.lastPollAt ? new Date(this.lastPollAt).toISOString() : null,
       lastError: this.lastError,
@@ -433,7 +453,9 @@ export class RelayClient {
    * Turn web access on: create/reuse identity, persist enabled,
    * enroll, and start the poll loop. If the backend is unreachable
    * right now the flag stays on and the loop keeps retrying with
-   * backoff — status shows Offline until it connects.
+   * backoff — status shows Offline until it connects. If the master
+   * power switch is OFF the flag is still saved, but nothing polls
+   * until the bridge is turned back on (start() gates on power).
    */
   async enable(): Promise<RelayStatus> {
     const id = this.ensureIdentity();
@@ -469,9 +491,15 @@ export class RelayClient {
     return { ...this.status(), ...(warning ? { warning } : {}) };
   }
 
-  /** Start polling if enabled in config. Safe to call repeatedly. */
+  /**
+   * Start polling if web access is enabled in config AND the master
+   * power switch is ON. Safe to call repeatedly (the GUI calls it
+   * again when power is turned back on, which is how polling
+   * resumes). Returns whether the loop is running.
+   */
   startIfEnabled(): boolean {
     try {
+      if (!isBridgeEnabled(this.configPath)) return false;
       const id = this.loadIdentity();
       if (!id?.enabled) return false;
       if (!id.relaySecret) {
@@ -487,9 +515,10 @@ export class RelayClient {
     }
   }
 
-  /** Start the poll loop (single instance per client). */
+  /** Start the poll loop (single instance per client). No-op while the master switch is OFF. */
   start(): void {
     if (this.running) return;
+    if (!isBridgeEnabled(this.configPath)) return;
     const id = this.loadIdentity();
     if (!id?.relaySecret) return;
     this.running = true;
@@ -580,6 +609,21 @@ export class RelayClient {
   private async loop(gen: number): Promise<void> {
     let failures = 0;
     while (this.running && gen === this.generation) {
+      // Master power, fresh-read every iteration: OFF stops polling
+      // (the loop parks and re-checks, so turning it back ON in the
+      // app — another process — resumes polling with no restart).
+      if (!isBridgeEnabled(this.configPath)) {
+        this.connected = false;
+        await this.sleepAbortable(this.powerPollMs);
+        continue;
+      }
+      // Locally queued scheduled stories publish from here too, so
+      // they go out on time even with the dashboard closed (the PC
+      // and this relay must be running — stated in the queue note).
+      void runDueScheduledStories(
+        (a) => postStoryCore(a),
+        { configPath: this.configPath },
+      ).catch(() => { /* next poll cycle retries */ });
       try {
         if (!this.enrolled) await this.enroll();
         const items = await this.pollOnce();
@@ -616,6 +660,7 @@ export class RelayClient {
 
   /** One long-poll. Returns items; dispatch is the caller's job. */
   async pollOnce(): Promise<RelayItem[]> {
+    if (!isBridgeEnabled(this.configPath)) throw new Error(BRIDGE_OFF_ERROR);
     const id = this.identity ?? this.loadIdentity();
     if (!id?.relaySecret) throw new Error("No relay identity.");
     // Backend long-polls ~25s; allow margin for slow networks.
@@ -627,6 +672,15 @@ export class RelayClient {
   }
 
   private dispatch(item: RelayItem): void {
+    // Power may have been turned OFF while this batch was in flight:
+    // never execute, never surface an approval card. MCP items get a
+    // clear bridge-OFF error back so the web AI can tell the user.
+    if (!isBridgeEnabled(this.configPath)) {
+      if (item.kind === "mcp") {
+        void this.respondError(item.id, 503, BRIDGE_OFF_ERROR).catch(() => { /* backend unreachable; item is dropped */ });
+      }
+      return;
+    }
     if (item.kind === "approval") {
       const expiresMs = parseExpiryMs(item.expires_at);
       if (expiresMs !== null && expiresMs <= this.nowFn()) return;
@@ -687,7 +741,9 @@ export class RelayClient {
   private async executeAndRespond(item: Extract<RelayItem, { kind: "mcp" }>): Promise<void> {
     const id = this.identity;
     if (!id?.relaySecret) return;
-    let result = await executeMcpRequest(item.body, item.headers ?? {});
+    let result = await executeMcpRequest(item.body, item.headers ?? {}, {
+      client: cleanDisplay(item.client_name) || "Web AI",
+    });
     if (Buffer.byteLength(result.body) > MAX_RESPOND_BODY_BYTES) {
       // The backend caps respond bodies at 8MB; answer with a clear
       // error instead of an upload that is rejected after the wait.
@@ -742,6 +798,7 @@ async function readCappedText(res: Response, maxBytes: number): Promise<string> 
 export async function executeMcpRequest(
   body: string,
   headers: Record<string, string> = {},
+  opts: { client?: string } = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: string }> {
   if (typeof body !== "string" || Buffer.byteLength(body) > MAX_MCP_BODY_BYTES) {
     return {
@@ -762,11 +819,11 @@ export async function executeMcpRequest(
   }
 
   const server = new McpServer(
-    { name: "instagram-posting-bridge", version: "1.0.0" },
-    { instructions: RELAY_MCP_INSTRUCTIONS },
+    { name: "instagram-posting-bridge", version: BRIDGE_VERSION },
+    { instructions: relayMcpInstructions() },
   );
   // No idle-off poke: the relay loop itself is the keepalive.
-  registerTools(server, { poke: () => {} });
+  registerTools(server, { poke: () => {}, client: opts.client ?? "web-ai" });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

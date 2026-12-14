@@ -177,15 +177,23 @@ const REEL_ARGS = {
   caption: "test",
   hashtags: [],
 };
+/** Ask mode: first call returns a draft + approval_id; approved re-call publishes. */
+async function approvedCall(client, name, args) {
+  const draft = await client.call(name, args);
+  if (!draft.payload.approval_id) return draft;
+  return client.call(name, { ...args, user_approved: true, approval_id: draft.payload.approval_id });
+}
 
-test("tools/list shows 12 tools including list_accounts and set_default_account", async () => {
+test("tools/list shows 14 tools including list_accounts, set_default_account, bridge_status and transfer_access", async () => {
   const b = await startBridge({ configJson: { startup_mode: "on_demand" } });
   try {
     const tools = await b.client.toolsList();
     const names = tools.map((t) => t.name);
-    assert.equal(names.length, 12);
+    assert.equal(names.length, 14);
     assert.ok(names.includes("list_accounts"));
     assert.ok(names.includes("set_default_account"));
+    assert.ok(names.includes("bridge_status"));
+    assert.ok(names.includes("transfer_access"));
   } finally {
     await b.stop();
   }
@@ -214,7 +222,7 @@ test("backward compat: post_reel with no account uses the legacy .env account (d
     env: { IG_USER_ID: FAKE.legacyId, IG_ACCESS_TOKEN: FAKE.legacyToken },
   });
   try {
-    const { payload, raw } = await b.client.call("post_reel", REEL_ARGS);
+    const { payload, raw } = await approvedCall(b.client, "post_reel", REEL_ARGS);
     assert.equal(payload.ok, true);
     assert.equal(payload.dry_run, true);
     assert.deepEqual(payload.account, { id: "default", username: "default" });
@@ -244,7 +252,7 @@ test("multi-account: list_accounts shows both, default is stud-playz, no secrets
 test("default resolution: post_reel with no account goes to the default account", async () => {
   const b = await startBridge({ configJson: MULTI_CONFIG });
   try {
-    const { payload } = await b.client.call("post_reel", REEL_ARGS);
+    const { payload } = await approvedCall(b.client, "post_reel", REEL_ARGS);
     assert.equal(payload.ok, true);
     assert.equal(payload.dry_run, true);
     assert.deepEqual(payload.account, { id: "stud-playz", username: "stud.playz" });
@@ -256,9 +264,9 @@ test("default resolution: post_reel with no account goes to the default account"
 test("per-call override: account by id and by username", async () => {
   const b = await startBridge({ configJson: MULTI_CONFIG });
   try {
-    const byId = await b.client.call("post_reel", { ...REEL_ARGS, account: "builderji" });
+    const byId = await approvedCall(b.client, "post_reel", { ...REEL_ARGS, account: "builderji" });
     assert.deepEqual(byId.payload.account, { id: "builderji", username: "w.builderji" });
-    const byName = await b.client.call("post_reel", { ...REEL_ARGS, account: "w.builderji" });
+    const byName = await approvedCall(b.client, "post_reel", { ...REEL_ARGS, account: "w.builderji" });
     assert.deepEqual(byName.payload.account, { id: "builderji", username: "w.builderji" });
     const byNameCase = await b.client.call("list_posts", { account: "W.BUILDERJI" });
     assert.deepEqual(byNameCase.payload.account, { id: "builderji", username: "w.builderji" });
@@ -292,7 +300,7 @@ test("schedule_post dry-run honours the per-call account override", async () => 
   const b = await startBridge({ configJson: MULTI_CONFIG });
   try {
     const future = new Date(Date.now() + 3_600_000).toISOString();
-    const { payload } = await b.client.call("schedule_post", {
+    const { payload } = await approvedCall(b.client, "schedule_post", {
       file: "https://example.com/video.mp4",
       kind: "reel",
       cover: "https://example.com/cover.jpg",
@@ -344,7 +352,7 @@ test("confirm gate: confirm=true persists the new default and keeps other config
       list.payload.accounts.find((a) => a.id === "builderji"),
       { id: "builderji", username: "w.builderji", is_default: true, token_expires_in_days: null, token_expires_soon: false },
     );
-    const reel = await b.client.call("post_reel", REEL_ARGS);
+    const reel = await approvedCall(b.client, "post_reel", REEL_ARGS);
     assert.deepEqual(reel.payload.account, { id: "builderji", username: "w.builderji" });
   } finally {
     await b.stop();
@@ -376,7 +384,7 @@ test("no accounts at all: list_accounts is empty and posting fails with a clear 
     assert.equal(list.payload.ok, true);
     assert.equal(list.payload.count, 0);
     assert.match(list.payload.note, /No Instagram account is connected/);
-    const reel = await b.client.call("post_reel", REEL_ARGS);
+    const reel = await approvedCall(b.client, "post_reel", REEL_ARGS);
     assert.equal(reel.payload.ok, false);
     assert.match(reel.payload.error, /No Instagram account is connected/);
   } finally {

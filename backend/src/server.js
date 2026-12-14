@@ -55,6 +55,10 @@ import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicke
 import { createStorageFromEnv } from "./storage.js";
 import { createRelayHandler } from "./relay.js";
 
+// Keep in sync with backend/package.json and the bridge version
+// (src/version.ts) — CI asserts every version in the repo matches.
+export const VERSION = "1.1.0";
+
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)
 // ---------------------------------------------------------------------------
@@ -232,13 +236,13 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       // --- Public index / health -------------------------------------------
       if (method === "GET" && path === "/health") {
         if (rateLimited(req, res, "general")) return;
-        return sendJson(res, 200, { status: "ok", version: "1.0.0", storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite" });
+        return sendJson(res, 200, { status: "ok", version: VERSION, storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite" });
       }
       if (method === "GET" && path === "/") {
         if (rateLimited(req, res, "general")) return;
         return sendJson(res, 200, {
           service: "instagram-mcp-bridge-backend",
-          version: "1.0.0",
+          version: VERSION,
           docs: "backend/README.md",
           endpoints: [
             "GET /health",

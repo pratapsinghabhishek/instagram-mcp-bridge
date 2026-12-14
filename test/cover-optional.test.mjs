@@ -71,6 +71,12 @@ function localVideo() {
 }
 
 const payload = (r) => JSON.parse(r.content[0].text);
+/** Ask mode: draft first (snapshot + approval_id), then approved re-call. */
+async function approved(name, args) {
+  const draft = payload(await tools.get(name).handler(args));
+  if (!draft.approval_id) return draft;
+  return payload(await tools.get(name).handler({ ...args, approval_id: draft.approval_id }));
+}
 const future = () => new Date(Date.now() + 3600_000).toISOString();
 
 test("schema: cover is optional on post_reel and schedule_post", () => {
@@ -85,9 +91,9 @@ test("schema: cover is optional on post_reel and schedule_post", () => {
 
 test("post_reel local file, no cover: resumable container gets thumb_offset, no cover_url", async () => {
   const containers = fakeGraph();
-  const r = payload(await tools.get("post_reel").handler({
+  const r = await approved("post_reel", {
     file: localVideo(), caption: "hi", hashtags: [], comments_enabled: true,
-  }));
+  });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(containers.length, 1);
   assert.equal(containers[0].get("upload_type"), "resumable");
@@ -97,9 +103,9 @@ test("post_reel local file, no cover: resumable container gets thumb_offset, no 
 
 test("post_reel public URL, no cover: video_url container gets thumb_offset, no cover_url", async () => {
   const containers = fakeGraph();
-  const r = payload(await tools.get("post_reel").handler({
+  const r = await approved("post_reel", {
     file: "https://example.com/reel.mp4", caption: "hi", hashtags: [], comments_enabled: true,
-  }));
+  });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(containers.length, 1);
   assert.equal(containers[0].get("video_url"), "https://example.com/reel.mp4");
@@ -109,10 +115,10 @@ test("post_reel public URL, no cover: video_url container gets thumb_offset, no 
 
 test("post_reel with cover URL: cover_url sent, no thumb_offset", async () => {
   const containers = fakeGraph();
-  const r = payload(await tools.get("post_reel").handler({
+  const r = await approved("post_reel", {
     file: "https://example.com/reel.mp4", caption: "hi", hashtags: [],
     cover: "https://example.com/cover.jpg", comments_enabled: true,
-  }));
+  });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(containers[0].get("cover_url"), "https://example.com/cover.jpg");
   assert.equal(containers[0].get("thumb_offset"), null);
@@ -120,9 +126,9 @@ test("post_reel with cover URL: cover_url sent, no thumb_offset", async () => {
 
 test("schedule_post local reel, no cover: resumable container gets thumb_offset", async () => {
   const containers = fakeGraph();
-  const r = payload(await tools.get("schedule_post").handler({
+  const r = await approved("schedule_post", {
     file: localVideo(), kind: "reel", caption: "hi", hashtags: [], publish_at: future(),
-  }));
+  });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(containers.length, 1);
   assert.equal(containers[0].get("upload_type"), "resumable");
@@ -133,9 +139,9 @@ test("schedule_post local reel, no cover: resumable container gets thumb_offset"
 test("schedule_post URL reel, no cover: thumb_offset + published_at, no cover_url", async () => {
   const containers = fakeGraph();
   const at = future();
-  const r = payload(await tools.get("schedule_post").handler({
+  const r = await approved("schedule_post", {
     file: "https://example.com/reel.mp4", kind: "reel", caption: "hi", hashtags: [], publish_at: at,
-  }));
+  });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(containers.length, 1);
   assert.equal(containers[0].get("video_url"), "https://example.com/reel.mp4");

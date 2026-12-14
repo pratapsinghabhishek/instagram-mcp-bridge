@@ -130,7 +130,9 @@ test("enable enrolls, identity persisted, MCP initialize + tools/list roundtrip 
     assert.equal(responds[0].body.id, "req-1");
     assert.equal(responds[0].body.status, 200);
     assert.equal(init.result.serverInfo.name, "instagram-posting-bridge");
-    assert.match(init.result.instructions, /explicitly approves/);
+    assert.match(init.result.instructions, /approval mode is currently "ask"/);
+    assert.match(init.result.instructions, /user_approved:true/);
+    assert.match(init.result.instructions, /not controlled by the bridge/);
 
     const tools = JSON.parse(responds[1].body.body).result.tools;
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));

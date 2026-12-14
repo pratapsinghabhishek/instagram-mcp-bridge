@@ -119,7 +119,11 @@ test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats
   // 1. Health
   let res = await fetch(`${base}/health`);
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).status, "ok");
+  const health = await res.json();
+  assert.equal(health.status, "ok");
+  // /health version must track backend/package.json (release sync).
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
+  assert.equal(health.version, pkg.version);
 
   // 2. OAuth start — must redirect to the (fake) Meta dialog.
   const returnTo = `http://127.0.0.1:${localPort}/oauth-result`;

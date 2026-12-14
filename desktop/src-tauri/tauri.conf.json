@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": null
+    },
+    "windows": [],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "beforeBuildCommand": "node ./scripts/build-sidecar.mjs",
+    "beforeDevCommand": "node ./scripts/build-sidecar.mjs --skip-core-build",
+    "frontendDist": "../src"
+  },
+  "bundle": {
+    "active": true,
+    "category": "Utility",
+    "copyright": "Copyright (c) Abhishek",
+    "externalBin": [
+      "binaries/instagram-bridge-core"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "longDescription": "Instagram Bridge runs locally on your computer and lets your AI assistant post reels, feed posts and stories to Instagram and read insights. No cloud server; your Instagram token stays on your machine.",
+    "macOS": {
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-",
+      "entitlements": "entitlements.plist"
+    },
+    "publisher": "Abhishek",
+    "shortDescription": "Lets your AI post to Instagram from your own computer.",
+    "targets": [
+      "nsis",
+      "dmg"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "startMenuFolder": "Instagram Bridge",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  },
+  "identifier": "com.pratapsinghabhishek.instagrambridge",
+  "productName": "Instagram Bridge",
+  "version": "1.1.0"
+}
