@@ -68,20 +68,28 @@ fn show_main(app: &AppHandle) {
 
 fn kill_sidecar(app: &AppHandle) {
     let state = app.state::<SidecarState>();
-    if let Ok(mut child) = state.child.lock() {
-        if let Some(child) = child.take() {
-            let _ = child.kill();
+    // Bind each lock result to a named variable in its own scope: a lock
+    // temporary in an `if let` scrutinee lives until the end of the
+    // enclosing block (E0597 / guard held too long), so never lock inline.
+    {
+        let child_lock = state.child.lock();
+        if let Ok(mut child) = child_lock {
+            if let Some(child) = child.take() {
+                let _ = child.kill();
+            }
         }
     }
-    if let Ok(mut info) = state.info.lock() {
-        *info = None;
+    {
+        let info_lock = state.info.lock();
+        if let Ok(mut info) = info_lock {
+            *info = None;
+        }
     }
 }
 
 fn quit_app(app: &AppHandle) {
-    app.state::<SidecarState>()
-        .quitting
-        .store(true, Ordering::SeqCst);
+    let state = app.state::<SidecarState>();
+    state.quitting.store(true, Ordering::SeqCst);
     kill_sidecar(app);
     app.exit(0);
 }
@@ -123,7 +131,8 @@ fn sidecar_http(info: &SidecarInfo, method: &str, path: &str, body: Option<&str>
 fn toggle_power(app: &AppHandle) -> bool {
     let info = {
         let state = app.state::<SidecarState>();
-        match state.info.lock() {
+        let info_lock = state.info.lock();
+        match info_lock {
             Ok(guard) => guard.clone(),
             Err(_) => None,
         }
@@ -144,7 +153,9 @@ fn toggle_power(app: &AppHandle) -> bool {
 
 fn refresh_autostart_check(app: &AppHandle) {
     let enabled = app.autolaunch().is_enabled().unwrap_or(false);
-    if let Ok(guard) = app.state::<TrayState>().autostart_item.lock() {
+    let state = app.state::<TrayState>();
+    let item_lock = state.autostart_item.lock();
+    if let Ok(guard) = item_lock {
         if let Some(item) = guard.as_ref() {
             let _ = item.set_checked(enabled);
         }
@@ -283,8 +294,12 @@ fn spawn_sidecar(app: &AppHandle) {
             return;
         }
     };
-    if let Ok(mut guard) = app.state::<SidecarState>().child.lock() {
-        *guard = Some(child);
+    {
+        let state = app.state::<SidecarState>();
+        let child_lock = state.child.lock();
+        if let Ok(mut guard) = child_lock {
+            *guard = Some(child);
+        }
     }
 
     let handle = app.clone();
@@ -310,13 +325,15 @@ fn spawn_sidecar(app: &AppHandle) {
                                 })
                             });
                             if let (Some(url), Some(port), Some(token)) = (url, port, token) {
-                                if let Ok(mut guard) =
-                                    handle.state::<SidecarState>().info.lock()
                                 {
-                                    *guard = Some(SidecarInfo {
-                                        port: port as u16,
-                                        token,
-                                    });
+                                    let state = handle.state::<SidecarState>();
+                                    let info_lock = state.info.lock();
+                                    if let Ok(mut guard) = info_lock {
+                                        *guard = Some(SidecarInfo {
+                                            port: port as u16,
+                                            token,
+                                        });
+                                    }
                                 }
                                 if !navigated {
                                     navigated = true;
@@ -343,16 +360,24 @@ fn spawn_sidecar(app: &AppHandle) {
                     eprintln!("[shell] sidecar error: {err}");
                 }
                 CommandEvent::Terminated(payload) => {
-                    let quitting = handle
-                        .state::<SidecarState>()
-                        .quitting
-                        .load(Ordering::SeqCst);
+                    let quitting = {
+                        let state = handle.state::<SidecarState>();
+                        state.quitting.load(Ordering::SeqCst)
+                    };
                     eprintln!("[shell] sidecar exited (code {:?})", payload.code);
-                    if let Ok(mut guard) = handle.state::<SidecarState>().child.lock() {
-                        *guard = None;
+                    {
+                        let state = handle.state::<SidecarState>();
+                        let child_lock = state.child.lock();
+                        if let Ok(mut guard) = child_lock {
+                            *guard = None;
+                        }
                     }
-                    if let Ok(mut guard) = handle.state::<SidecarState>().info.lock() {
-                        *guard = None;
+                    {
+                        let state = handle.state::<SidecarState>();
+                        let info_lock = state.info.lock();
+                        if let Ok(mut guard) = info_lock {
+                            *guard = None;
+                        }
                     }
                     if !quitting {
                         // Unexpected exit: surface the window (it still shows
@@ -403,8 +428,12 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
-    if let Ok(mut guard) = app.state::<TrayState>().autostart_item.lock() {
-        *guard = Some(autostart.clone());
+    {
+        let state = app.state::<TrayState>();
+        let item_lock = state.autostart_item.lock();
+        if let Ok(mut guard) = item_lock {
+            *guard = Some(autostart.clone());
+        }
     }
 
     let items: Vec<&dyn IsMenuItem<tauri::Wry>> =
@@ -544,10 +573,10 @@ pub fn run() {
             // No window open != quit: this is a tray app. Only an explicit
             // exit (tray Quit / Cmd+Q, which carry a code or set the flag)
             // is allowed through.
-            let quitting = app
-                .state::<SidecarState>()
-                .quitting
-                .load(Ordering::SeqCst);
+            let quitting = {
+                let state = app.state::<SidecarState>();
+                state.quitting.load(Ordering::SeqCst)
+            };
             if code.is_none() && !quitting {
                 api.prevent_exit();
             }
