@@ -1,6 +1,6 @@
 [package]
 name = "instagram-bridge-desktop"
-version = "1.1.1"
+version = "1.1.2"
 description = "Instagram Bridge desktop shell (Tauri v2) around the Node SEA sidecar core"
 authors = ["Abhishek"]
 edition = "2021"

@@ -384,3 +384,18 @@ test("one-click connect: verified error delivery ends waiting state with plain r
     assert.match(status.j.error, /No Instagram Business\/Creator account/);
   }, { connectOpts: { backend: "http://127.0.0.1:9", port: 0 } });
 });
+
+test("dashboard inline script parses (template escapes) and API base is sidecar loopback, not tauri origin", async () => {
+  await withGui(async ({ gui, base }) => {
+    const html = await (await fetch(gui.url)).text();
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    assert.ok(scripts.length >= 1);
+    for (const s of scripts) assert.doesNotThrow(() => new Function(s), "inline script must parse or every click is dead");
+    // Inline onclick handlers must be defined by the script.
+    for (const fn of ["doOneClick", "loadPower", "togglePower"]) assert.match(scripts.join("\n"), new RegExp(`function ${fn}\\b|${fn}\\s*=`));
+    // Page is navigated to the sidecar loopback URL, so relative
+    // fetch('/api/...') resolves there — never tauri.localhost.
+    assert.equal(new URL("/api/status", gui.url).origin, base);
+    assert.ok(!gui.url.includes("tauri.localhost"));
+  });
+});

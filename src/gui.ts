@@ -1444,12 +1444,12 @@ document.getElementById('jsExample').textContent=la.jsExample||'';
 document.getElementById('localAiEnvPath').textContent=lh.envPath||'the .env file in your settings folder';
 document.getElementById('localAiTokenState').textContent=lh.secretTokenMasked||'unknown';
 document.getElementById('httpInfo').textContent=
-'URL (Open WebUI on this computer): '+(lh.url||'')+'\n'+
-'URL (Open WebUI in Docker): '+(lh.dockerUrl||'')+'\n'+
-'Authentication: '+(lh.authHeader||'')+'\n'+
-'Secret token: '+(lh.secretTokenMasked||'')+'\n\n'+
-'Start HTTP mode:\n'+(lh.startCommand||'')+'\n\n'+
-'Add to '+(lh.envPath||'.env')+':\n'+(lh.envLines||'');
+'URL (Open WebUI on this computer): '+(lh.url||'')+'\\n'+
+'URL (Open WebUI in Docker): '+(lh.dockerUrl||'')+'\\n'+
+'Authentication: '+(lh.authHeader||'')+'\\n'+
+'Secret token: '+(lh.secretTokenMasked||'')+'\\n\\n'+
+'Start HTTP mode:\\n'+(lh.startCommand||'')+'\\n\\n'+
+'Add to '+(lh.envPath||'.env')+':\\n'+(lh.envLines||'');
 document.getElementById('aiPrompt').textContent=j.aiPrompt||'';
 loadAiClients();
 loadRelay();
@@ -1563,16 +1563,16 @@ msg.className='msg ok';msg.textContent='Prompt copied — paste it into that AI.
 async function loadAiClients(){const{j}=await api('/api/ai-clients');
 const row=c=>'<div class="post"><div class="row"><b style="flex:1">'+esc(c.name)+'</b>'+
 (c.connected?'<span class="pill">Connected</span>':'<span class="pill off">Not connected</span>')+
-'<button type="button" class="ghost" onclick="copyAiPrompt(\''+c.id+'\')">Copy prompt</button>'+
+'<button type="button" class="ghost" onclick="copyAiPrompt(\\''+c.id+'\\')">Copy prompt</button>'+
 (c.connected
-?'<button type="button" class="ghost" onclick="aiAction(\'remove\',\''+c.id+'\')">Remove</button>'
-:'<button type="button" onclick="aiAction(\'add\',\''+c.id+'\')"'+(c.configError?' disabled':'')+'>Add</button>')+
+?'<button type="button" class="ghost" onclick="aiAction(\\'remove\\',\\''+c.id+'\\')">Remove</button>'
+:'<button type="button" onclick="aiAction(\\'add\\',\\''+c.id+'\\')"'+(c.configError?' disabled':'')+'>Add</button>')+
 '</div><p class="hint" style="margin:6px 0 0">'+esc(c.configError||c.hint)+'</p></div>';
 const found=(j.clients||[]).filter(c=>c.detected), missing=(j.clients||[]).filter(c=>!c.detected);
 document.getElementById('aiClients').innerHTML=found.length?found.map(row).join('')
 :'<p class="hint">No supported AI tool was found on this computer yet. Install one below, or use “Any other AI”.</p>';
 document.getElementById('aiClientsMissing').innerHTML=missing.map(c=>'<div class="post"><div class="row"><b style="flex:1">'+esc(c.name)+'</b>'+
-'<button type="button" class="ghost" onclick="copyAiPrompt(\''+c.id+'\')">Copy prompt</button>'+
+'<button type="button" class="ghost" onclick="copyAiPrompt(\\''+c.id+'\\')">Copy prompt</button>'+
 '<a href="'+esc(c.downloadUrl)+'" target="_blank" rel="noopener">Download</a></div></div>').join('');
 document.getElementById('aiNotFound').style.display=missing.length?'':'none';}
 async function aiAction(action,id){const msg=document.getElementById('aiMsg');
@@ -1649,7 +1649,7 @@ else if(s.status==='failed')pill='<span class="pill warn">Failed</span>';
 else pill='<span class="pill off">Cancelled</span>';
 return '<div class="post"><div class="row"><span style="flex:1"><b>Story</b> ('+esc(s.media_kind)+')'+
 (s.account_username?' → @'+esc(s.account_username):'')+' · '+esc(due.toLocaleString())+'</span>'+pill+
-(s.status==='pending'?'<button type="button" class="ghost" onclick="cancelScheduledStory(\''+s.id+'\')">Cancel</button>':'')+
+(s.status==='pending'?'<button type="button" class="ghost" onclick="cancelScheduledStory(\\''+s.id+'\\')">Cancel</button>':'')+
 '</div>'+(s.status==='failed'&&s.last_error?'<p class="hint err" style="margin:6px 0 0">'+esc(s.last_error)+'</p>':'')+'</div>';}).join('')+
 '<p class="hint">'+esc(j.summary.note)+'</p>';}catch(e){}}
 async function cancelScheduledStory(id){if(!confirm('Cancel this scheduled story? It will not be published.'))return;
@@ -1721,8 +1721,8 @@ box.innerHTML='<h3 style="margin:16px 0 4px">Drafts waiting for your approval</h
 list.map(a=>'<div class="post"><pre>'+esc(a.draft_card)+'</pre>'+
 '<p class="hint">From '+esc(a.client)+' · expires '+esc(new Date(a.expires_at).toLocaleTimeString())+
 (a.media_sha256?' · media SHA-256 '+esc(a.media_sha256.slice(0,16))+'… (exact bytes snapshotted)':'')+'</p>'+
-'<div class="row"><button type="button" onclick="decidePendingApproval(\''+esc(a.approval_id)+'\',true)">Approve &amp; publish</button>'+
-'<button type="button" class="ghost" onclick="decidePendingApproval(\''+esc(a.approval_id)+'\',false)">Deny</button></div></div>').join('');}
+'<div class="row"><button type="button" onclick="decidePendingApproval(\\''+esc(a.approval_id)+'\\',true)">Approve &amp; publish</button>'+
+'<button type="button" class="ghost" onclick="decidePendingApproval(\\''+esc(a.approval_id)+'\\',false)">Deny</button></div></div>').join('');}
 async function decidePendingApproval(id,approve){
 if(approve&&!confirm('Publish this exact draft now?'))return;
 const msg=document.getElementById('approvalMsg');
@@ -1741,7 +1741,7 @@ const p=await api('/api/approval/pending');if(p.j.ok){renderPendingApprovals(p.j
 async function setApprovalMode(mode){const msg=document.getElementById('approvalMsg');
 let consent=false;
 if(mode==='auto'){
-consent=confirm('Turn on Auto-approve?\n\nYour AI will be able to publish to Instagram WITHOUT asking you first, until you switch back to Ask every time or Draft first.\n\nThis controls only the bridge approval step. Your AI app (for example Muse) may still show its own allow card — that card is separate and is not controlled by the bridge.\n\nDo you understand and consent?');
+consent=confirm('Turn on Auto-approve?\\n\\nYour AI will be able to publish to Instagram WITHOUT asking you first, until you switch back to Ask every time or Draft first.\\n\\nThis controls only the bridge approval step. Your AI app (for example Muse) may still show its own allow card — that card is separate and is not controlled by the bridge.\\n\\nDo you understand and consent?');
 if(!consent){renderApproval(approvalState||{approval_mode:'ask'});return;}}
 const{j}=await api('/api/approval-mode',{mode,consent});
 if(!j.ok){msg.className='msg err';msg.textContent=j.error||'Could not change the approval mode.';
