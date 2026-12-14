@@ -195,3 +195,5 @@ writes `SHA256SUMS`, and creates/updates the GitHub Release for the
 current version via `gh` (`--clobber`); manual dispatch never publishes.
 Watch-out: `tauri-action` major bumps (v0 pinned here; v1 exists —
 re-check inputs before upgrading).
+
+<!-- v1.1.4 -->
