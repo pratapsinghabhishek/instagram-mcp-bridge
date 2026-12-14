@@ -69,9 +69,9 @@ jobs:
             artifact: instagram-bridge-macos-x64
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@c51defed3c66206641406608e98ae1bd1e8d327f
         with:
           node-version: 22
           cache: npm
@@ -100,7 +100,7 @@ jobs:
 
       # Icons are generated, never committed (desktop/.gitignore):
       # Pillow draws the full set Tauri needs into src-tauri/icons/.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@bb5e5575e12eb054fcabfc659449102a2e4d0c9d
         with:
           python-version: "3.12"
 
@@ -119,12 +119,12 @@ jobs:
         run: node desktop/scripts/build-sidecar.mjs --skip-core-build --smoke
 
       - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache Rust build
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266
         with:
           workspaces: desktop/src-tauri
 
@@ -136,7 +136,7 @@ jobs:
       # tauri.conf.json — no paid certificate, no notarization
       # (Gatekeeper note in desktop/README.md).
       - name: Build desktop app
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@4092d6e7f198b7cb01ea63025c21e5c9159168c3
         env:
           TARGET_TRIPLE: ${{ matrix.target }}
           APPLE_SIGNING_IDENTITY: "-"
@@ -171,7 +171,7 @@ jobs:
           echo "Packaged macOS build OK: $app (sidecar runs, ad-hoc signed, allow-jit present)"
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
@@ -199,10 +199,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
       - name: Download installer artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: instagram-bridge-*
           merge-multiple: true
