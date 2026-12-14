@@ -22,12 +22,13 @@ writeFileSync(
   join(home, "config.json"),
   JSON.stringify({
     accounts: [{ id: "tester", username: "tester", ig_user_id: "123", ig_access_token: "fake-token" }],
-    default_account_id: "tester",
+    default_account_id: "tester", approval_mode: "auto",
   }),
 );
 process.env.BRIDGE_HOME = home;
 process.env.IG_DRY_RUN = "false";
 process.env.BRIDGE_TOKEN_STORE = "off";
+process.env.BRIDGE_MEDIA_FOLDERS = tmpdir();
 delete process.env.MEDIA_UPLOAD_TICKET;
 delete process.env.IG_PUBLIC_BASE_URL;
 

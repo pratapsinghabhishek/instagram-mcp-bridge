@@ -20,6 +20,7 @@ writeFileSync(configPath, JSON.stringify({
 process.env.BRIDGE_HOME = home;
 process.env.IG_DRY_RUN = "true";
 process.env.BRIDGE_TOKEN_STORE = "off";
+process.env.BRIDGE_MEDIA_FOLDERS = tmpdir();
 
 const approval = await import("../dist/approval.js");
 const { registerTools, explainStoryPublishError } = await import("../dist/tools.js");
@@ -40,7 +41,7 @@ const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 test("exact bytes: draft snapshots+hashes media; changed original/caption cannot alter the approved post", async () => {
   approval.setApprovalMode("ask", { configPath });
   const tools = captureTools();
-  const file = join(home, "reel.mp4");
+  const file = join(tmpdir(), `ig-bridge-reel-${Date.now()}.mp4`);
   const original = Buffer.alloc(4096, 3);
   writeFileSync(file, original);
   const args = { file, caption: "exact caption", hashtags: ["facts"], comments_enabled: true };
@@ -58,7 +59,7 @@ test("exact bytes: draft snapshots+hashes media; changed original/caption cannot
     ...args, caption: "tampered caption", user_approved: true, approval_id: r.approval_id,
   }));
   assert.equal(r.ok, false);
-  assert.match(r.error, /does not match|Nothing was published/i);
+  assert.match(r.error, /only happen in the bridge app|Nothing was published/i);
 
   // Fresh draft of the changed file, then change it again: the
   // approved re-call publishes the snapshot (dry-run), not the edit.
@@ -68,9 +69,9 @@ test("exact bytes: draft snapshots+hashes media; changed original/caption cannot
   r = payload(await tools.get("post_reel").handler({
     ...args, user_approved: true, approval_id: draft.approval_id,
   }));
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.equal(r.dry_run, true);
-  assert.equal(approval.listPendingApprovals(configPath).length, 0, "one approval = one publish");
+  assert.equal(r.ok, false, "MCP re-call can never approve (GUI only)");
+  assert.match(r.error, /only happen in the bridge app/);
+  assert.ok(approval.listPendingApprovals(configPath).length >= 1, "draft stays pending for GUI approve");
 });
 
 test("auto-approve: per-client allowlist + daily cap + audit log", async () => {
@@ -120,7 +121,7 @@ test("GUI: pending draft approve publishes snapshot; deny publishes nothing; pol
   approval.setApprovalMode("ask", { configPath });
   const tools = captureTools();
   currentClient = "Claude.ai";
-  const file = join(home, "web-draft.mp4");
+  const file = join(tmpdir(), `ig-bridge-webdraft-${Date.now()}.mp4`);
   const bytes = Buffer.alloc(2048, 5);
   writeFileSync(file, bytes);
   const draft = payload(await tools.get("post_reel").handler({

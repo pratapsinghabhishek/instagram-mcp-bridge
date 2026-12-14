@@ -28,7 +28,7 @@
  */
 import { createServer, type Server } from "node:http";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { configDir, config, ensureParentDir } from "./config.js";
@@ -160,6 +160,12 @@ export function startConnect(opts: ConnectOptions = {}): Server {
   };
   const log = opts.log ?? ((m: string) => console.log(m));
   const deliveryToken = randomBytes(32).toString("base64url");
+  // Pickup code: generated here, NEVER put in any URL (only its
+  // SHA-256 hash rides the start link). Result pickup requires both
+  // delivery_token AND pickup_code, so a leaked/crafted start link
+  // alone cannot steal the Instagram token.
+  const pickupCode = randomBytes(32).toString("base64url");
+  const pickupHash = createHash("sha256").update(pickupCode).digest("hex");
   const usingDefaultPaths = !opts.envPath && !opts.configPath;
 
   // --- Outcome handling, shared by both delivery channels -------------
@@ -176,7 +182,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
     fetch(`${backend}/oauth/instagram/result`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ delivery_token: deliveryToken, discard: true }),
+      body: JSON.stringify({ delivery_token: deliveryToken, pickup_code: pickupCode, discard: true }),
     }).catch(() => { /* TTL cleans it up within 10 minutes */ });
   };
 
@@ -245,7 +251,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
       const r = await fetch(`${backend}/oauth/instagram/result`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ delivery_token: deliveryToken }),
+        body: JSON.stringify({ delivery_token: deliveryToken, pickup_code: pickupCode }),
       });
       if (!r.ok) return; // backend waking up / rate limited — next tick
       const j = (await r.json()) as Record<string, unknown>;
@@ -333,6 +339,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
     const start = new URL(`${backend}/oauth/instagram/start`);
     start.searchParams.set("return_to", `http://127.0.0.1:${actual}/oauth-result`);
     start.searchParams.set("delivery_token", deliveryToken);
+    start.searchParams.set("pickup_hash", pickupHash);
     log(`Local OAuth listener on http://127.0.0.1:${actual} (loopback only)`);
     log(`Accounts will be saved to ${paths.configPath} (.env only for the first account).`);
     log("Open this URL to connect Instagram:");

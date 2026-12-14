@@ -295,3 +295,36 @@ post, no real tokens. Three real vulnerabilities were found and fixed:
 | Token encryption at rest (OS credential store) | Done — DPAPI/Keychain/Secret Service with verified migration + honest plain-text fallback (§4); real-hardware verification pending |
 | VirusTotal / Defender submission | VirusTotal hash-search guidance + per-release report links in release notes; Defender submission still **BLOCKER** before launch |
 | Packaged signed installer binary (.exe / .dmg / .deb) | **BLOCKER — installers built but unsigned; no Linux .deb/AppImage yet** |
+
+## 10. Incident note — paging-URL token leak (fixed v1.1.3, hardened v1.1.4)
+
+- **What:** Meta Graph responses embed the full `access_token` in
+  `paging.next/previous` URLs. Before v1.1.3, `list_posts` and
+  account-insights tool results passed those URLs to the connected
+  AI, so a token could land in an AI chat/log. Found 2026-12-14 by
+  Claude (web) during a live read test; no evidence of misuse.
+- **Affected:** all versions before v1.1.3, only when an AI called
+  list/insight tools. **User action:** update, then rotate the token
+  (Facebook Settings → Business integrations → remove the old
+  permission, then Connect Instagram again). Reconnect alone may not
+  kill the old token.
+- **Fix:** recursive sanitize at every output boundary (bridge +
+  relay server scrub), response field allowlists (v1.1.4), regression
+  tests both sides.
+- **v1.1.4 hardening (Claude + ChatGPT audits, verified in code):**
+  result pickup requires a pickup code that never travels in a URL
+  (only its hash); approval/confirm can only execute from the bridge
+  app GUI — an AI re-calling a tool with `user_approved`/`confirm`
+  or an `approval_id` publishes/changes nothing; local media must be
+  inside allowed folders (realpath-checked, settings/credential
+  folders always refused); relay carries an explicit MCP method +
+  tool allowlist; HTTP mode binds 127.0.0.1 by default with
+  constant-time token compare; GitHub Actions pinned by commit SHA.
+- **Honest limits (budget ₹0):** installers are unsigned (no paid
+  code-signing certificate / Apple Developer ID) and there has been
+  no paid independent penetration test. Mitigations: SHA-256 + GPG
+  signatures, official-download-only, open source, VirusTotal hash
+  checks. These are not a substitute for signing/pentest — stated
+  plainly so buyers can decide.
+- **Security contact:** pratapsinghabhishek301@gmail.com — report
+  privately first; do not paste tokens/secrets in a report.

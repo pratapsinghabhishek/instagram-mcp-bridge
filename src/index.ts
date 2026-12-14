@@ -34,6 +34,7 @@
  *                 (the session token is inside the URL) — the
  *                 desktop shell handshake; all other logs go to stderr
  */
+import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -343,7 +344,12 @@ async function main(): Promise<void> {
       return;
     }
     const token = req.headers["x-mcp-token"] ?? req.headers.authorization?.replace(/^Bearer\s+/i, "");
-    if (config.secretToken && token !== config.secretToken) {
+    const tokenOk = (() => {
+      if (!config.secretToken) return true;
+      const a = Buffer.from(String(token ?? "")), b = Buffer.from(config.secretToken);
+      return a.length === b.length && timingSafeEqual(a, b);
+    })();
+    if (!tokenOk) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: "Missing or wrong MCP secret token (X-MCP-Token / Bearer)." }));
       return;
@@ -359,7 +365,7 @@ async function main(): Promise<void> {
       }
     }
   });
-  http.listen(httpPort, () => {
+  http.listen(httpPort, process.env.MCP_HTTP_HOST || "127.0.0.1", () => {
     console.error(`[instagram-mcp-bridge] Running (HTTP) on :${httpPort}/mcp. ${credentialsStatus()} Idle-off after ${config.idleTimeoutMinutes} min.`);
   });
 }

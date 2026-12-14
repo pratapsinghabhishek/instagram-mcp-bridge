@@ -10,7 +10,10 @@
  * check is skipped with a warning (the bridge says so in the result)
  * — it never silently pretends the check passed.
  */
-import { statSync, existsSync } from "node:fs";
+import { statSync, existsSync, realpathSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve, sep } from "node:path";
+import { configDir, configJsonPath } from "./config.js";
 import { extname, basename, dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -114,6 +117,46 @@ export function extOf(pathOrUrl: string): string {
   return extname(pathOrUrl).toLowerCase();
 }
 
+/**
+ * Local media must live inside an allowed folder (realpath-checked,
+ * so symlinks cannot escape): default the user's home folder, plus
+ * `media_folders` in config.json / BRIDGE_MEDIA_FOLDERS (path-list).
+ * Bridge settings and credential folders are always refused, so a
+ * prompt-injected AI cannot publish private files from elsewhere.
+ */
+export function mediaPathAllowed(pathOrUrl: string): { ok: boolean; error?: string } {
+  if (isUrl(pathOrUrl)) return { ok: true };
+  const home = homedir();
+  const lexical = resolve(pathOrUrl);
+  // Approval snapshots live in <settings>/approved-media — bridge-owned
+  // exact-bytes copies, always allowed (GUI approve publishes them).
+  try { const snap = join(configDir(), "approved-media");
+    if (lexical.startsWith(snap + sep)) return { ok: true }; } catch { /* ignore */ }
+  for (const d of [join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {
+    if (lexical === d || lexical.startsWith(d + sep)) return { ok: false, error: "That file is inside a protected folder (bridge settings/credentials) and can never be posted." };
+  }
+  let real: string;
+  try { real = realpathSync(pathOrUrl); } catch { return { ok: true }; } // not-found handled by caller
+  const denied = [join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")];
+  try { denied.push(configDir()); } catch { /* ignore */ }
+  for (const d of denied) {
+    try { const rd = realpathSync(d); if (real === rd || real.startsWith(rd + sep)) return { ok: false, error: "That file is inside a protected folder (bridge settings/credentials) and can never be posted." }; } catch { /* absent */ }
+  }
+  const extra = (process.env.BRIDGE_MEDIA_FOLDERS || "").split(process.platform === "win32" ? ";" : ":").filter(Boolean);
+  let configured: string[] = [];
+  try {
+    {
+      const cfg = JSON.parse(readFileSync(configJsonPath(), "utf8"));
+      if (Array.isArray(cfg.media_folders)) configured = cfg.media_folders.map(String);
+    }
+  } catch { /* no config yet */ }
+  const roots = [home, ...extra, ...configured];
+  for (const root of roots) {
+    try { const rr = realpathSync(resolve(root)); if (real === rr || real.startsWith(rr + sep)) return { ok: true }; } catch { /* absent root */ }
+  }
+  return { ok: false, error: `That file is outside the allowed media folders (your home folder by default). Move it into your home folder, or add its folder as "media_folders" in the bridge settings config.json. Nothing was posted.` };
+}
+
 export function checkFileExists(pathOrUrl: string, label: string): ValidationResult {
   const r: ValidationResult = { ok: true, errors: [], warnings: [], info: {} };
   if (isUrl(pathOrUrl)) {
@@ -126,6 +169,8 @@ export function checkFileExists(pathOrUrl: string, label: string): ValidationRes
     r.errors.push(`${label} not found: ${pathOrUrl}`);
     return r;
   }
+  const allowed = mediaPathAllowed(pathOrUrl);
+  if (!allowed.ok) { r.ok = false; r.errors.push(allowed.error!); return r; }
   const size = statSync(pathOrUrl).size;
   r.info[`${label}_bytes`] = size;
   r.info[`${label}_file`] = basename(pathOrUrl);

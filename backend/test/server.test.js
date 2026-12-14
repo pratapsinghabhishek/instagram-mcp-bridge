@@ -127,7 +127,7 @@ test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats
 
   // 2. OAuth start — must redirect to the (fake) Meta dialog.
   const returnTo = `http://127.0.0.1:${localPort}/oauth-result`;
-  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-TOKEN-1`, { redirect: "manual" });
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-TOKEN-1&pickup_hash=83fc919e68808478c41467b80eea7fbce10c6e63a80f8ed05b41e5cd87f746be`, { redirect: "manual" });
   assert.equal(res.status, 302);
   const location = res.headers.get("location");
   assert.ok(location.includes("/v21.0/dialog/oauth"));
@@ -259,7 +259,7 @@ test("oauth config_id dialog + friendly HTML callback error with error delivery"
 
   // With META_CONFIG_ID: dialog uses config_id, no scope, no warning.
   config.metaConfigId = "CFG42";
-  let res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-1`, { redirect: "manual" });
+  let res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-1&pickup_hash=83fc919e68808478c41467b80eea7fbce10c6e63a80f8ed05b41e5cd87f746be`, { redirect: "manual" });
   assert.equal(res.status, 302);
   let loc = new URL(res.headers.get("location"));
   assert.equal(loc.searchParams.get("config_id"), "CFG42");
@@ -288,7 +288,7 @@ test("oauth config_id dialog + friendly HTML callback error with error delivery"
 
   // Without META_CONFIG_ID: legacy scope dialog + warning log.
   config.metaConfigId = "";
-  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-2`, { redirect: "manual" });
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-2&pickup_hash=83fc919e68808478c41467b80eea7fbce10c6e63a80f8ed05b41e5cd87f746be`, { redirect: "manual" });
   loc = new URL(res.headers.get("location"));
   assert.ok(loc.searchParams.get("scope").includes("instagram_content_publish"));
   assert.equal(loc.searchParams.get("config_id"), null);
@@ -306,7 +306,7 @@ test("oauth config_id dialog + friendly HTML callback error with error delivery"
 
   // Cancelled at Meta -> friendly page + error delivery, state consumed.
   config.metaConfigId = "CFG42";
-  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-3`, { redirect: "manual" });
+  res = await fetch(`${base}/oauth/instagram/start?return_to=${encodeURIComponent(returnTo)}&delivery_token=DELIV-ERR-3&pickup_hash=83fc919e68808478c41467b80eea7fbce10c6e63a80f8ed05b41e5cd87f746be`, { redirect: "manual" });
   const metaState3 = new URL(res.headers.get("location")).searchParams.get("state");
   res = await fetch(`${base}/oauth/instagram/callback?error=access_denied&error_description=User+cancelled&state=${encodeURIComponent(metaState3)}`, {
     headers: { Accept: "text/html" },

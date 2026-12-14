@@ -87,16 +87,16 @@ test("ask mode: posting tools publish nothing without user_approved, dry-run wor
     assert.equal(r.approval_mode, "ask", name);
     assert.equal(r.draft.account_username, "tester.one", name);
     assert.match(r.instruction, /show them/i, name);
-    assert.match(r.instruction, /user_approved:true/, name);
+    assert.match(r.instruction, /bridge app/, name);
     assert.match(r.host_app_note, /not controlled by the bridge/, name);
     assert.ok(r.approval_id, `${name} draft carries an approval_id`);
-    // Approved re-call with the approval_id goes through (dry-run).
+    // MCP re-call can NEVER approve: GUI Approve click only.
     const ok = payload(await tools.get(name).handler({ ...args, user_approved: true, approval_id: r.approval_id }));
-    assert.equal(ok.ok, true, `${name} approved: ${JSON.stringify(ok)}`);
+    assert.equal(ok.ok, false, `${name} MCP approval refused: ${JSON.stringify(ok)}`);
   }
   // The approved scheduled story queued; the unapproved one did not.
   const stories = queue.listScheduledStories({ configPath });
-  assert.equal(stories.filter((s) => s.status === "pending").length, 1);
+  assert.equal(stories.filter((s) => s.status === "pending").length, 0);
 });
 
 test("draft mode: clean draft card; auto mode: publishes directly; bridge_status + descriptions carry the mode", async () => {

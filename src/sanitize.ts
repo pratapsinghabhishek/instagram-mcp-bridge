@@ -12,6 +12,9 @@ const DROP_KEYS = new Set([
 
 export function redactSecretsInString(s: string): string {
   return s
+    .replace(/EAA[A-Za-z0-9_-]{20,}/g, "[REDACTED]")
+    .replace(/(Authorization\s*[:=]\s*(?:Bearer\s+)?)[^\s"',}]+/gi, "$1[REDACTED]")
+    .replace(/((?:code|code_verifier|pickup_code|relay_secret|ticket|upload_ticket|delete_token)=)[^&\s"'\\]+/gi, "$1[REDACTED]")
     .replace(/((?:access_token|refresh_token|client_secret|fb_exchange_token|input_token)=)[^&\s"'\\]+/gi, "$1[REDACTED]")
     .replace(/("(?:access_token|ig_access_token|refresh_token|client_secret|app_secret)"\s*:\s*")[^"]+/gi, "$1[REDACTED]");
 }

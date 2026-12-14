@@ -73,7 +73,7 @@ import { createTransferRequest, TRANSFER_TARGETS } from "./transfer.js";
 import {
   approvalGate, approvalInstructions, approvalModeStatus, getApprovalMode,
   HOST_APP_ALLOW_CARD_NOTE, normalizeClientKey, recordApprovalAudit,
-  createPendingApproval, consumePendingApproval, snapshotMediaForPublish,
+  createPendingApproval, consumePendingApproval, snapshotMediaForPublish, createPendingGuiAction,
   type DraftSummary,
 } from "./approval.js";
 import {
@@ -734,43 +734,16 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         const callArgs: Record<string, unknown> = { ...(args ?? {}), _client: client };
         const mode = getApprovalMode();
 
-        // Approved re-call: must match the snapshotted draft exactly.
+        // GUI-ONLY APPROVAL: an AI presenting approval_id/user_approved
+        // over MCP can NEVER publish (prompt-injected AI self-approve
+        // bypass). Only the user's Approve click in the bridge app
+        // publishes a pending draft. Do not consume the approval here.
         if (typeof args?.approval_id === "string" && args.approval_id) {
-          const consumed = await consumePendingApproval(
-            args.approval_id,
-            summaryFromArgs(name, callArgs),
-            { requestAccount: typeof args.account === "string" ? args.account : "" },
-          );
-          if (!consumed.ok) {
-            recordApprovalAudit({
-              client, kind: summaryFromArgs(name, callArgs).kind,
-              decision: "approval_rejected", detail: consumed.error.slice(0, 200),
-            });
-            return fail(consumed.error, { needs_approval: true, posted: false });
-          }
-          callArgs.file = consumed.file;
-          if (consumed.cover) callArgs.cover = consumed.cover;
-          callArgs._media_sha256 = consumed.record.media_sha256 ?? undefined;
-          callArgs.user_approved = true;
-          if (name === "schedule_post" && args.kind === "story") {
-            callArgs.owned_file = Boolean(consumed.record.snapshot_file);
-            callArgs.media_sha256 = consumed.record.media_sha256 ?? undefined;
-          }
-          try {
-            const result = await handler(callArgs);
-            const payload = parsePayload(result);
-            auditOutcome(name, client, args, payload, consumed.record.media_sha256 ?? undefined);
-            // A queued story owns the snapshot copy now; anything else cleans up.
-            if (!(name === "schedule_post" && args.kind === "story" && payload?.ok === true)) {
-              consumed.cleanup();
-            }
-            return result;
-          } catch (e) {
-            consumed.cleanup();
-            throw e;
-          }
+          recordApprovalAudit({ client, kind: summaryFromArgs(name, callArgs).kind,
+            decision: "mcp_approval_refused_gui_only" });
+          return fail("Approval can only happen in the bridge app: ask the user to open it and click Approve & publish on this exact draft (section 3). Nothing was published, and re-calling this tool cannot approve it.",
+            { needs_approval: true, posted: false, approval_id: args.approval_id });
         }
-
         if (mode !== "auto") {
           // Ask/draft: an approval claim without approval_id is not
           // proof the user saw this exact post — force a fresh draft.
@@ -1025,7 +998,15 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     async (args) => {
       ctx.poke();
       try {
-        const result = await requestStartupModeChange(args.mode, args.confirm);
+        const result = await requestStartupModeChange(args.mode, false);
+        if (result.ok && !result.already_in_mode) {
+          const act = createPendingGuiAction("set_startup_mode", args.mode,
+            `Switch bridge startup mode to ${args.mode === "auto_start" ? "auto-start" : "on-demand"}`,
+            { client: typeof ctx.client === "function" ? ctx.client() : ctx.client });
+          return ok({ ok: true, switched: false, needs_gui_confirmation: true, action_id: act.action_id,
+            current_mode: result.current_mode, requested_mode: result.requested_mode,
+            instruction_for_ai: "Nothing changed yet. Tell the user to open the bridge app (section 3) and click Approve on this request. An AI cannot confirm this change itself — confirm:true over MCP never executes it." });
+        }
         if (!result.ok) return fail(result.error ?? "Startup mode switch failed — nothing was changed.", result);
         if (result.needs_confirmation) {
           return ok({
@@ -1123,8 +1104,26 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     { readOnlyHint: false },
     async (args) => {
       ctx.poke();
-      const result = requestDefaultAccountChange(args.account, args.confirm);
+      const result = requestDefaultAccountChange(args.account, false);
+      if (result.ok && result.requested && result.requested === result.current_default) {
+        return ok({ ok: true, switched: false, already_default: true, current_default: result.current_default, requested_account: result.requested, requested_username: result.requested_username, note: `@${result.requested_username} is already the default account — nothing was changed.` });
+      }
+      if (result.ok && !result.already_default) {
+        const act = createPendingGuiAction("set_default_account", String(result.requested ?? args.account),
+          `Make @${result.requested_username} the default Instagram account`,
+          { client: typeof ctx.client === "function" ? ctx.client() : ctx.client });
+        return ok({ ok: true, switched: false, needs_gui_confirmation: true, action_id: act.action_id,
+          current_default: result.current_default, requested_account: result.requested,
+          requested_username: result.requested_username,
+          instruction_for_ai: "Nothing changed yet. Tell the user to open the bridge app (section 3) and click Approve on this request. An AI cannot confirm this change itself — confirm:true over MCP never executes it." });
+      }
       if (!result.ok) return fail(result.error ?? "Default account switch failed — nothing was changed.", result);
+      if (result.already_default) {
+        return ok({ ok: true, switched: false, already_default: true,
+          current_default: result.current_default, requested_account: result.requested,
+          requested_username: result.requested_username,
+          note: `@${result.requested_username} is already the default account — nothing was changed.` });
+      }
       if (result.needs_confirmation) {
         return ok({
           ok: true,

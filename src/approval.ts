@@ -289,8 +289,7 @@ function needsApprovalPayload(
         "If they ask for edits, make the edits, show the new draft, and wait for approval again — never set user_approved:true yourself."
       : "Nothing was published. The user chose Ask-every-time mode: show them this exact post (media, caption, " +
         "hashtags, account and publish time from the draft summary) and ask for their approval. " +
-        "Only after they approve, call the same tool again with the same arguments plus user_approved:true " +
-        "and the approval_id from this response. Never set user_approved:true without their explicit approval of this exact post.");
+        "Only after they approve, tell them to open the bridge app and click Approve & publish on this exact draft (section 3). Approval can ONLY happen in the app — re-calling this tool with user_approved:true or approval_id cannot approve or publish it.");
   return {
     ok: false,
     posted: false,
@@ -327,9 +326,9 @@ export function approvalInstructions(configPath: string = configJsonPath()): str
       : mode === "draft"
         ? "Before publishing, call the posting tool WITHOUT user_approved first: it returns a clean draft card " +
           "and publishes nothing. Show that card to the user verbatim, and only after they approve it, " +
-          "call the same tool again with the same arguments plus user_approved:true and the approval_id from the draft response. "
+          "tell the user to click Approve & publish on that draft in the bridge app (section 3) — approval only happens in the app, never by re-calling a tool. "
         : "Before publishing, show the user the exact media, caption, hashtags, account and time, and only " +
-          "call the posting tool again with the same arguments plus user_approved:true and the approval_id from the draft response. " +
+          "tell the user to click Approve & publish on that draft in the bridge app (section 3) — approval only happens in the app, never by re-calling a tool. " +
           "Calling it without user_approved:true publishes nothing and returns a needs_approval draft summary (with approval_id) to show them. ";
   return base + perMode + HOST_APP_ALLOW_CARD_NOTE;
 }
@@ -751,4 +750,41 @@ export function denyPendingApproval(
     media_sha256: record.media_sha256 ?? undefined,
   }, configPath);
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Pending GUI actions (confirm:true tools): an AI can REQUEST, only the
+// user clicking Approve in the bridge app executes. MCP confirm:true
+// alone changes nothing (prompt-injected AI cannot self-confirm).
+// ---------------------------------------------------------------------------
+export interface PendingGuiAction {
+  action_id: string; type: "set_startup_mode" | "set_default_account";
+  value: string; label: string; client: string;
+  created_at: string; expires_at: string;
+}
+export function createPendingGuiAction(type: PendingGuiAction["type"], value: string, label: string, opts:{client?:string;configPath?:string}={}): PendingGuiAction {
+  const configPath = opts.configPath ?? configJsonPath();
+  const now = Date.now();
+  const rec: PendingGuiAction = { action_id: `act_${randomBytes(12).toString("hex")}`, type, value, label,
+    client: normalizeClientKey(opts.client), created_at: new Date(now).toISOString(),
+    expires_at: new Date(now + APPROVAL_TTL_MS).toISOString() };
+  const cfg = readBridgeConfig(configPath, { strict: true });
+  const kept = (Array.isArray(cfg.pending_gui_actions) ? cfg.pending_gui_actions as PendingGuiAction[] : [])
+    .filter((e) => e && Date.parse(e.expires_at) > now && !(e.type===type && e.value===value));
+  cfg.pending_gui_actions = [...kept, rec].slice(-10);
+  writeBridgeConfigAtomic(configPath, cfg);
+  return rec;
+}
+export function listPendingGuiActions(configPath: string = configJsonPath()): PendingGuiAction[] {
+  const cfg = readBridgeConfig(configPath); const now = Date.now();
+  return (Array.isArray(cfg.pending_gui_actions) ? cfg.pending_gui_actions as PendingGuiAction[] : [])
+    .filter((e) => e && Date.parse(e.expires_at) > now);
+}
+export function consumePendingGuiAction(actionId: string, configPath: string = configJsonPath()): PendingGuiAction | null {
+  const cfg = readBridgeConfig(configPath, { strict: true });
+  const list = Array.isArray(cfg.pending_gui_actions) ? cfg.pending_gui_actions as PendingGuiAction[] : [];
+  const rec = list.find((e) => e.action_id === actionId && Date.parse(e.expires_at) > Date.now()) ?? null;
+  cfg.pending_gui_actions = list.filter((e) => e.action_id !== actionId);
+  writeBridgeConfigAtomic(configPath, cfg);
+  return rec;
 }

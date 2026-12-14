@@ -72,6 +72,7 @@ import {
   approvalModeStatus, setApprovalMode, setApprovalPolicy, AUTO_CLIENT_OPTIONS,
   getApprovalAudit, listPendingApprovals, denyPendingApproval,
   recordApprovalAudit, sha256OfFile, buildDraftCard, consumePendingApproval,
+  listPendingGuiActions, consumePendingGuiAction,
 } from "./approval.js";
 import {
   listScheduledStories, cancelScheduledStory, scheduledStorySummary,
@@ -327,6 +328,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
         }),
         approvalAudit: getApprovalAudit(stateConfigPath, 10),
         autoClientOptions: AUTO_CLIENT_OPTIONS,
+        pendingActions: listPendingGuiActions(stateConfigPath),
         pendingApprovals: listPendingApprovals(stateConfigPath).map((a) => ({
           approval_id: a.approval_id,
           client: a.client,
@@ -357,6 +359,22 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
     }
 
     // --- Master power -------------------------------------------------
+    if (req.method === "GET" && url.pathname === "/api/update-check") {
+      // Update notice only (never auto-update): compare with the
+      // latest GitHub Release tag. Failure = no notice.
+      try {
+        const r = await fetch("https://api.github.com/repos/pratapsinghabhishek/instagram-mcp-bridge/releases/latest",
+          { headers: { "User-Agent": "instagram-bridge" }, signal: AbortSignal.timeout(5000) });
+        const j = (await r.json()) as { tag_name?: string; html_url?: string };
+        const latest = String(j.tag_name ?? "").replace(/^v/, "");
+        const cmp = (a: string, b: string) => { const x=a.split(".").map(Number),y=b.split(".").map(Number);
+          for (let i=0;i<3;i++){ if ((x[i]||0)!==(y[i]||0)) return (x[i]||0)-(y[i]||0);} return 0; };
+        const newer = latest && cmp(latest, GUI_VERSION) > 0;
+        return sendJson(res, 200, { ok: true, current: GUI_VERSION, latest: latest || null,
+          update_available: Boolean(newer),
+          url: newer && typeof j.html_url === "string" && j.html_url.startsWith("https://github.com/") ? j.html_url : null });
+      } catch { return sendJson(res, 200, { ok: true, current: GUI_VERSION, latest: null, update_available: false, url: null }); }
+    }
     if (req.method === "GET" && url.pathname === "/api/power") {
       return sendJson(res, 200, { ok: true, ...bridgePowerStatus(stateConfigPath) });
     }
@@ -416,7 +434,21 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
           kind: a.summary.kind, account_username: a.summary.account_username ?? null,
         })),
         audit: getApprovalAudit(stateConfigPath, 20),
+        actions: listPendingGuiActions(stateConfigPath),
       });
+    }
+    if (req.method === "POST" && url.pathname === "/api/action/decide") {
+      // GUI-only execution of AI-requested confirm actions.
+      const body = await readJson(req);
+      const act = consumePendingGuiAction(String(body.action_id ?? ""), stateConfigPath);
+      if (!act) return sendJson(res, 400, { ok: false, error: "That request is no longer pending (expired or already decided)." });
+      if (body.approve !== true) return sendJson(res, 200, { ok: true, denied: true });
+      if (act.type === "set_startup_mode") {
+        const r = await requestStartupModeChange(act.value as StartupMode, true);
+        return sendJson(res, r.ok ? 200 : 400, { ...r, approved: true });
+      }
+      const r = requestDefaultAccountChange(act.value, true);
+      return sendJson(res, r.ok ? 200 : 400, { ...r, approved: true });
     }
     if (req.method === "POST" && url.pathname === "/api/approval/deny") {
       const body = await readJson(req);
@@ -1295,6 +1327,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <p class="hint">Then ask your AI: “list my Instagram posts” — a safe first test. No AI at all? The post form below works on its own.</p>
 </section>
 
+<div class="msg" id="updateNotice" style="display:none"></div>
 <section class="card" id="approvalCard" aria-labelledby="h-approval"><h2 id="h-approval">3. Approval mode</h2>
 <p class="sub">How much your AI must check with you before publishing. You can change this any time — it takes effect on the very next post.</p>
 <fieldset><legend>Approval mode</legend>
@@ -1306,7 +1339,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <span><b>Draft first</b><span class="hint">Your AI shows you a clean draft card — media, caption, hashtags, account and time — and publishes only after you approve that exact draft.</span></span></label>
 </fieldset>
 <p class="hint">This setting controls only the bridge's own approval step. Your AI app (for example Muse) may still show its own allow/permission card before a tool runs — that card belongs to the host app and is not controlled by the bridge, so auto-approve here cannot switch it off. Posting from this dashboard always asks you to confirm, whatever the mode.</p>
-<div id="pendingApprovals"></div>
+<div id="pendingActions"></div><div id="pendingApprovals"></div>
 <details id="autoPolicy"><summary>Auto-approve limits — which AIs, daily cap, audit log</summary>
 <p class="hint" style="margin-top:10px">Auto-approve applies <b>only to the AIs you tick</b> and only up to the daily cap. Any other AI, or a post after the cap is reached, falls back to asking you first. Every posting decision is written to an audit log on this PC (time, AI, account, decision, media hash — no captions or file paths).</p>
 <p class="hint" id="autoPolicyState">Loading…</p>
@@ -1715,6 +1748,20 @@ const{j}=await api('/api/approval-policy',{clients:clients,daily_cap:cap,consent
 msg.className='msg '+(j.ok?'ok':'err');
 msg.textContent=j.ok?'Auto-approve limits saved. They apply from the very next post.':(j.error||'Could not save the limits.');
 if(j.ok)renderApproval(j);}
+function renderPendingActions(list){
+const box=document.getElementById('pendingActions');if(!box)return;
+if(!list||!list.length){box.innerHTML='';return;}
+box.innerHTML='<h3 style="margin:16px 0 4px">Requests waiting for your approval</h3>'+
+list.map(a=>'<div class="post"><p><b>'+esc(a.label)+'</b></p>'+
+'<p class="hint">Requested by '+esc(a.client)+' · expires '+esc(new Date(a.expires_at).toLocaleTimeString())+'</p>'+
+'<div class="row"><button type="button" onclick="decidePendingAction(\\''+esc(a.action_id)+'\\',true)">Approve</button>'+
+'<button type="button" class="ghost" onclick="decidePendingAction(\\''+esc(a.action_id)+'\\',false)">Deny</button></div></div>').join('');}
+async function decidePendingAction(id,approve){
+const msg=document.getElementById('approvalMsg');
+const{j}=await api('/api/action/decide',{action_id:id,approve:approve});
+msg.className='msg '+(j.ok?'ok':'err');
+msg.textContent=j.ok?(approve?'Approved and done.':'Request denied. Nothing changed.'):(j.error||'Something went wrong.');
+loadApproval();load();}
 function renderPendingApprovals(list){
 const box=document.getElementById('pendingApprovals');if(!box)return;
 if(!list||!list.length){box.innerHTML='';return;}
@@ -1737,8 +1784,11 @@ if(!list||!list.length){box.innerHTML='<p class="hint">No posting decisions yet.
 box.innerHTML=list.slice(0,10).map(e=>'<p class="hint" style="margin:4px 0">'+
 esc(new Date(e.time).toLocaleString())+' · '+esc(e.client)+' · '+esc(e.kind)+
 (e.account_username?' · @'+esc(e.account_username):'')+' · <b>'+esc(e.decision)+'</b></p>').join('');}
+async function checkUpdate(){try{const{j}=await api('/api/update-check');const el=document.getElementById('updateNotice');
+if(el&&j.update_available&&j.url){el.style.display='';el.className='msg ok';
+el.innerHTML='A newer version (v'+esc(j.latest)+') is available. <a href="'+esc(j.url)+'" target="_blank" rel="noopener">Download it from the official GitHub Release</a> and install it over this version — your accounts and settings stay. Verify the SHA-256 checksum first.';}}catch(e){}}
 async function loadApproval(){try{const{j}=await api('/api/approval-mode');if(j.ok){renderApproval(j);renderAutoPolicy(j);}
-const p=await api('/api/approval/pending');if(p.j.ok){renderPendingApprovals(p.j.pending);renderApprovalAudit(p.j.audit);}}catch(e){}}
+const p=await api('/api/approval/pending');if(p.j.ok){renderPendingActions(p.j.actions);renderPendingApprovals(p.j.pending);renderApprovalAudit(p.j.audit);}}catch(e){}}
 async function setApprovalMode(mode){const msg=document.getElementById('approvalMsg');
 let consent=false;
 if(mode==='auto'){
@@ -1860,5 +1910,5 @@ msg.textContent='Added '+file.name+' as a '+(isVideo?'reel':'feed photo')+'. Add
 setupDropZone();
 loadPower();
 load();
-setInterval(()=>{loadRelay();loadTransfer();loadPower();loadApproval();loadScheduledStories();},3000);
+checkUpdate();setInterval(()=>{loadRelay();loadTransfer();loadPower();loadApproval();loadScheduledStories();},3000);
 </script></body></html>`;

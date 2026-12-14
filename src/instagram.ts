@@ -217,12 +217,30 @@ export async function listMedia(account: Account, limit = 25): Promise<unknown> 
       posts: [],
     };
   }
-  return graph(account, `/${account.ig_user_id}/media`, "GET", {
+  const j = (await graph(account, `/${account.ig_user_id}/media`, "GET", {
     fields: "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count",
     limit,
-  });
+  })) as { data?: Array<Record<string, unknown>> };
+  // Field allowlist: only these reach the AI (never raw Graph objects).
+  const FIELDS = ["id","caption","media_type","media_url","permalink","timestamp","like_count","comments_count"];
+  return { posts: (j.data ?? []).map((p) => Object.fromEntries(FIELDS.filter((f) => f in p).map((f) => [f, p[f]]))) };
 }
 
+/** Insight rows -> allowlisted fields only. */
+function allowInsightRows(rows: unknown[]): unknown[] {
+  return rows.map((r) => {
+    const o = (r ?? {}) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const f of ["name","period","title","description"]) if (f in o) out[f] = o[f];
+    if (Array.isArray(o.values)) out.values = o.values.map((v) => {
+      const x = (v ?? {}) as Record<string, unknown>;
+      return { ...(x.value !== undefined ? { value: x.value } : {}), ...(x.end_time ? { end_time: x.end_time } : {}) };
+    });
+    const tv = o.total_value as Record<string, unknown> | undefined;
+    if (tv && typeof tv === "object") out.total_value = { ...(tv.value !== undefined ? { value: tv.value } : {}) };
+    return out;
+  });
+}
 const normalizeMetric = (m: string) => (m === "saves" ? "saved" : m);
 // Meta: these account metrics only return with metric_type=total_value;
 // reach / follower_count are time-series (period) metrics.
@@ -247,7 +265,9 @@ export async function accountInsights(account: Account, period: string, metrics:
   try { profile = await graph(account, `/${account.ig_user_id}`, "GET", { fields: "username,followers_count,follows_count,media_count" }); }
   catch (e) { warnings.push(`profile counts: ${e instanceof Error ? e.message : String(e)}`); }
   if (!data.length && !profile && warnings.length) throw new Error(warnings.join(" | "));
-  return sanitizeForOutput({ data, ...(profile ? { profile } : {}), ...(warnings.length ? { warnings } : {}) });
+  const p = profile as Record<string, unknown> | undefined;
+  const safeProfile = p ? Object.fromEntries(["username","followers_count","follows_count","media_count"].filter((f) => f in p).map((f) => [f, p[f]])) : undefined;
+  return sanitizeForOutput({ data: allowInsightRows(data), ...(safeProfile ? { profile: safeProfile } : {}), ...(warnings.length ? { warnings } : {}) });
 }
 
 export async function mediaInsights(account: Account, mediaId: string, metrics: string[]): Promise<unknown> {
@@ -255,7 +275,8 @@ export async function mediaInsights(account: Account, mediaId: string, metrics: 
     return { dry_run: true, simulated: "get_post_insights", account: publicAccount(account), note: dryRunNote("get_post_insights"), data: [] };
   }
   const wanted = [...new Set(metrics.map(normalizeMetric))];
-  return graph(account, `/${mediaId}/insights`, "GET", { metric: wanted.join(",") });
+  const j = (await graph(account, `/${mediaId}/insights`, "GET", { metric: wanted.join(",") })) as { data?: unknown[] };
+  return { data: allowInsightRows(j.data ?? []) };
 }
 
 export async function updateMedia(account: Account, mediaId: string, params: Record<string, string | boolean>): Promise<unknown> {

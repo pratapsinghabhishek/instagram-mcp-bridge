@@ -24,7 +24,7 @@
  * the token passes through the server briefly, is not stored
  * long-term, and is saved only on the user's PC.
  */
-import { hashToken } from "./security.js";
+import { hashToken, hashEquals } from "./security.js";
 
 export const PENDING_RESULT_TTL_MS = 10 * 60 * 1000;
 const MAX_ENTRIES = 1000;
@@ -42,7 +42,7 @@ export class PendingResults {
   }
 
   /** Store a connect outcome ({status:"ready",result} | {status:"error",...}). */
-  put(deliveryToken, payload) {
+  put(deliveryToken, payload, pickupHash = null) {
     this.#sweep();
     if (this.map.size >= MAX_ENTRIES) {
       // Evict oldest (Map keeps insertion order) — a flood of connects
@@ -50,22 +50,30 @@ export class PendingResults {
       const oldest = this.map.keys().next().value;
       if (oldest !== undefined) this.map.delete(oldest);
     }
-    this.map.set(hashToken(deliveryToken), { payload, expiresAt: this.now() + this.ttlMs });
+    this.map.set(hashToken(deliveryToken), { payload, pickupHash, expiresAt: this.now() + this.ttlMs });
   }
 
   /** One-time retrieval: returns the payload and deletes it, or null. */
-  take(deliveryToken) {
+  take(deliveryToken, pickupCode = "") {
     const key = hashToken(deliveryToken);
     const entry = this.map.get(key);
     if (!entry) return null;
+    // Pickup code never travelled in any URL (only its hash did at
+    // /start): a leaked/crafted delivery_token alone cannot steal
+    // the result. Wrong code does NOT consume the entry.
+    if (entry.pickupHash && !hashEquals(hashToken(String(pickupCode || "")), entry.pickupHash)) return null;
     this.map.delete(key);
     if (entry.expiresAt <= this.now()) return null;
     return entry.payload;
   }
 
   /** Delete without returning (direct-POST fast path already delivered). */
-  discard(deliveryToken) {
-    return this.map.delete(hashToken(deliveryToken));
+  discard(deliveryToken, pickupCode = "") {
+    const key = hashToken(deliveryToken);
+    const entry = this.map.get(key);
+    if (!entry) return false;
+    if (entry.pickupHash && !hashEquals(hashToken(String(pickupCode || "")), entry.pickupHash)) return false;
+    return this.map.delete(key);
   }
 
   get size() {

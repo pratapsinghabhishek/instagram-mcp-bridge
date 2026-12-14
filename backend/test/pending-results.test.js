@@ -58,3 +58,16 @@ test("result pickup route: pending -> ready once -> pending again; token in body
     server.close();
   }
 });
+
+test("attacker link cannot steal token: delivery_token without pickup_code gets nothing", async () => {
+  const { createHash } = await import("node:crypto");
+  const pickupHash = createHash("sha256").update("real-pickup-code").digest("hex");
+  const pendingResults = new PendingResults();
+  pendingResults.put("leaked-delivery", { status: "ready", result: { accessToken: "TOK" } }, pickupHash);
+  assert.equal(pendingResults.take("leaked-delivery"), null);
+  assert.equal(pendingResults.take("leaked-delivery", "wrong"), null);
+  assert.equal(pendingResults.size, 1); // not consumed by attacker
+  assert.equal(pendingResults.discard("leaked-delivery", "wrong"), false);
+  assert.deepEqual(pendingResults.take("leaked-delivery", "real-pickup-code"),
+    { status: "ready", result: { accessToken: "TOK" } });
+});

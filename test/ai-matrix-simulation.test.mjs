@@ -555,7 +555,7 @@ test("approval modes ask/draft/auto gate posting, fresh-read per call, auto need
     assert.equal(r.payload.approval_mode, "ask");
     assert.ok(r.payload.approval_id, "draft carries approval_id");
     r = await mcp.call("post_reel", { ...reel, user_approved: true, approval_id: r.payload.approval_id });
-    assert.equal(r.payload.dry_run, true, JSON.stringify(r.payload));
+    assert.equal(r.payload.ok, false, "MCP approval refused, GUI only");
 
     // draft: clean draft card verbatim, still nothing published.
     assert.equal(setApprovalMode("draft", { configPath }).ok, true);

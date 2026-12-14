@@ -57,7 +57,7 @@ import { createRelayHandler } from "./relay.js";
 
 // Keep in sync with backend/package.json and the bridge version
 // (src/version.ts) — CI asserts every version in the repo matches.
-export const VERSION = "1.1.3";
+export const VERSION = "1.1.4";
 
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)
@@ -214,12 +214,12 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
    * also delivers the error to the local bridge listener so the
    * dashboard stops waiting immediately.
    */
-  function sendCallbackError(req, res, status, { code, title, message, returnTo = null, deliveryToken = null }) {
+  function sendCallbackError(req, res, status, { code, title, message, returnTo = null, deliveryToken = null, pickupHash = null }) {
     // Polling delivery: a verified failure is also left for the bridge
     // to pick up, so its dashboard stops waiting even when the browser
     // blocks the callback page's loopback POST (Private Network Access).
     if (returnTo && deliveryToken) {
-      pendingResults.put(deliveryToken, { status: "error", error: code, message });
+      pendingResults.put(deliveryToken, { status: "error", error: code, message }, pickupHash);
     }
     const accept = String(req.headers.accept || "");
     if (accept.includes("application/json") && !accept.includes("text/html")) {
@@ -273,7 +273,11 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
           });
         }
         const returnTo = u.searchParams.get("return_to") || "";
-        const deliveryToken = u.searchParams.get("delivery_token") || randomToken(32);
+        const deliveryToken = u.searchParams.get("delivery_token") || "";
+        const pickupHash = (u.searchParams.get("pickup_hash") || "").toLowerCase();
+        if (!deliveryToken || deliveryToken.length > 512 || !/^[0-9a-f]{64}$/.test(pickupHash)) {
+          return sendJson(res, 400, { error: "bad_pickup", message: "Start the connection from the bridge app — this link is missing its pickup proof." });
+        }
         if (!isLoopbackUrl(returnTo)) {
           return sendJson(res, 400, {
             error: "bad_return_to",
@@ -287,7 +291,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         // token travels as the second half of the state value — the callback
         // splits it out and verifies it against the stored hash. Meta sees
         // a random bearer for a loopback POST, never an Instagram token.
-        const metaState = `${state}.${deliveryToken}`;
+        const metaState = `${state}.${deliveryToken}.${pickupHash}`;
         if (!config.metaConfigId) {
           logger("WARN", "META_CONFIG_ID is not set — using the legacy scope dialog (no business-asset selection; portfolio-administered Pages can be missed). Create a Facebook Login for Business configuration and set META_CONFIG_ID. See backend/README.md 'Meta App settings'.");
         }
@@ -309,7 +313,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         if (rateLimited(req, res, "oauthCallback")) return;
         const code = u.searchParams.get("code");
         const metaState = u.searchParams.get("state") || "";
-        const [state, deliveryToken] = metaState.split(".");
+        const [state, deliveryToken, pickupHash] = metaState.split(".");
         const metaError = u.searchParams.get("error");
         if (!state || !deliveryToken || (!code && !metaError)) {
           return sendCallbackError(req, res, 400, {
@@ -346,7 +350,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             title: "Instagram connection cancelled",
             message: `Facebook said: ${detail}. If you cancelled by mistake, just try again and approve your Page and Instagram account.`,
             returnTo: row.return_to,
-            deliveryToken,
+            deliveryToken, pickupHash,
           });
         }
         let result;
@@ -370,7 +374,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             title: "Instagram connection did not finish",
             message: err.message,
             returnTo: row.return_to,
-            deliveryToken,
+            deliveryToken, pickupHash,
           });
         }
         await completeOAuthState(db, row.state, result.igUserId);
@@ -386,7 +390,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             expiresIn: result.expiresIn,
             expiresAt: result.expiresAt,
           },
-        });
+        }, pickupHash);
         logger("INFO", "oauth success", { ig: result.igUsername || result.igUserId });
         return sendHtml(res, 200, renderCallbackPage({ result, returnTo: row.return_to, deliveryToken }));
       }
@@ -409,10 +413,10 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
           return sendJson(res, 400, { error: "bad_delivery_token", message: "delivery_token is required." });
         }
         if (body.discard === true) {
-          pendingResults.discard(token);
+          pendingResults.discard(token, body.pickup_code);
           return sendJson(res, 200, { status: "discarded" });
         }
-        const payload = pendingResults.take(token);
+        const payload = pendingResults.take(token, body.pickup_code);
         if (!payload) return sendJson(res, 200, { status: "pending" });
         return sendJson(res, 200, payload);
       }

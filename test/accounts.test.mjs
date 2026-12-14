@@ -145,7 +145,7 @@ async function startBridge({ configJson, env = {} }) {
   // temp dir has none, so symlink the repo's node_modules in (a copy
   // would be slow and huge; a symlink resolves fine).
   symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "dir");
-  writeFileSync(join(dir, "config.json"), `${JSON.stringify(configJson, null, 2)}\n`);
+  writeFileSync(join(dir, "config.json"), `${JSON.stringify({ approval_mode: "auto", ...configJson }, null, 2)}\n`);
   const childEnv = { ...process.env };
   for (const k of ["IG_USER_ID", "IG_ACCESS_TOKEN", "IG_DRY_RUN", "MCP_SECRET_TOKEN", "IG_PUBLIC_BASE_URL"]) delete childEnv[k];
   Object.assign(childEnv, { IG_DRY_RUN: "true", IDLE_TIMEOUT_MINUTES: "60" }, env);
@@ -322,38 +322,30 @@ test("confirm gate: confirm=false changes NOTHING in config.json", async () => {
     const { payload } = await b.client.call("set_default_account", { account: "builderji", confirm: false });
     assert.equal(payload.ok, true);
     assert.equal(payload.switched, false);
-    assert.equal(payload.needs_confirmation, true);
-    assert.match(payload.question_to_ask_user, /@w\.builderji/);
-    assert.deepEqual(b.readConfig(), before);
-    // Also with confirm omitted (default false).
+    assert.equal(payload.needs_gui_confirmation, true);
+    assert.equal(b.readConfig().default_account_id, before.default_account_id);
     const omitted = await b.client.call("set_default_account", { account: "builderji" });
-    assert.equal(omitted.payload.needs_confirmation, true);
-    assert.deepEqual(b.readConfig(), before);
+    assert.equal(omitted.payload.needs_gui_confirmation, true);
+    assert.equal(b.readConfig().default_account_id, before.default_account_id);
   } finally {
     await b.stop();
   }
 });
 
-test("confirm gate: confirm=true persists the new default and keeps other config keys", async () => {
+test("confirm gate: confirm=true over MCP changes nothing, GUI approval required", async () => {
   const b = await startBridge({ configJson: MULTI_CONFIG });
   try {
     const { payload } = await b.client.call("set_default_account", { account: "builderji", confirm: true });
     assert.equal(payload.ok, true);
-    assert.equal(payload.switched, true);
-    assert.equal(payload.default_account_id, "builderji");
-    assert.equal(payload.default_username, "w.builderji");
+    assert.equal(payload.switched, false);
+    assert.equal(payload.needs_gui_confirmation, true);
     const cfg = b.readConfig();
-    assert.equal(cfg.default_account_id, "builderji");
+    assert.equal(cfg.default_account_id, "stud-playz");
+    assert.equal(cfg.pending_gui_actions.length, 1);
     assert.equal(cfg.startup_mode, "on_demand");
     assert.equal(cfg.accounts.length, 2);
-    // list_accounts now shows the new default, and posts follow it.
     const list = await b.client.call("list_accounts", {});
-    assert.deepEqual(
-      list.payload.accounts.find((a) => a.id === "builderji"),
-      { id: "builderji", username: "w.builderji", is_default: true, token_expires_in_days: null, token_expires_soon: false },
-    );
-    const reel = await approvedCall(b.client, "post_reel", REEL_ARGS);
-    assert.deepEqual(reel.payload.account, { id: "builderji", username: "w.builderji" });
+    assert.equal(list.payload.default_account_id, "stud-playz");
   } finally {
     await b.stop();
   }
@@ -366,12 +358,12 @@ test("set_default_account: unknown account errors and changes nothing; already-d
     const bad = await b.client.call("set_default_account", { account: "ghost", confirm: true });
     assert.equal(bad.payload.ok, false);
     assert.match(bad.payload.error, /Unknown account "ghost"/);
-    assert.deepEqual(b.readConfig(), before);
+    assert.equal(b.readConfig().default_account_id, before.default_account_id);
     const same = await b.client.call("set_default_account", { account: "stud-playz", confirm: true });
     assert.equal(same.payload.ok, true);
     assert.equal(same.payload.switched, false);
     assert.equal(same.payload.already_default, true);
-    assert.deepEqual(b.readConfig(), before);
+    assert.equal(b.readConfig().default_account_id, before.default_account_id);
   } finally {
     await b.stop();
   }

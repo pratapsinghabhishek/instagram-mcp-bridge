@@ -42,6 +42,7 @@ export function hashEquals(a, b) {
 export function scrub(text) {
   let out = String(text ?? "");
   out = out.replace(/((?:access_token|refresh_token|fb_exchange_token|code|code_verifier|client_secret|relay_secret|delivery_token|upload_ticket|delete_token|ticket)[\"'=: ]+)([^"'\s&,}]+)/gi, "$1[REDACTED]");
+  out = out.replace(/EAA[A-Za-z0-9_-]{20,}/g, "[REDACTED]");
   out = out.replace(/(Authorization:\s*Bearer\s+)\S+/gi, "$1[REDACTED]");
   out = out.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]");
   return out;

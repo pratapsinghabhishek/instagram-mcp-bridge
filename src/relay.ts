@@ -71,7 +71,7 @@ import { join } from "node:path";
 import { configDir, config, ensureParentDir } from "./config.js";
 import { renameSyncWithFallback } from "./fs-utils.js";
 import { storeToken, retrieveToken, type StoredToken } from "./token-store.js";
-import { registerTools, postStoryCore } from "./tools.js";
+import { registerTools, postStoryCore, TOOL_NAMES } from "./tools.js";
 import { approvalInstructions } from "./approval.js";
 import { runDueScheduledStories } from "./scheduled-stories.js";
 import { isBridgeEnabled, BRIDGE_OFF_ERROR } from "./power.js";
@@ -818,6 +818,16 @@ export async function executeMcpRequest(
     };
   }
 
+  // Command allowlist: relay may only carry these MCP methods, and
+  // tools/call only for the fixed bridge tool names. Anything else
+  // (arbitrary methods/tools) is refused before execution.
+  const ALLOWED_METHODS = new Set(["initialize","notifications/initialized","ping","tools/list","tools/call"]);
+  const reqObj = (parsed ?? {}) as { method?: unknown; params?: { name?: unknown }; id?: unknown };
+  if (typeof reqObj.method !== "string" || !ALLOWED_METHODS.has(reqObj.method) ||
+      (reqObj.method === "tools/call" && !(TOOL_NAMES as readonly string[]).includes(String(reqObj.params?.name ?? "")))) {
+    return { status: 403, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", error: { code: -32601, message: "Method or tool not allowed through the relay." }, id: reqObj.id ?? null }) };
+  }
   const server = new McpServer(
     { name: "instagram-posting-bridge", version: BRIDGE_VERSION },
     { instructions: relayMcpInstructions() },
