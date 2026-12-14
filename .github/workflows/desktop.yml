@@ -219,6 +219,9 @@ jobs:
           # nested installers to this folder before counting.
           find . -mindepth 2 -type f \( -name '*.exe' -o -name '*.dmg' \) \
             -exec mv -n {} . \;
+          # Remove now-empty bundle subfolders: `gh release upload
+          # release-assets/*` fails if a directory is among the assets.
+          find . -mindepth 1 -type d -empty -delete
           shopt -s nullglob
           installers=( *.exe *.dmg )
           if [ "${#installers[@]}" -ne 3 ]; then
@@ -257,10 +260,10 @@ jobs:
           One-click Connect Instagram is available now for the app team and invited testers; public access opens after Meta App Review. Until then, other users connect their own Meta App with the guided setup in the app (about 10–15 minutes). A Business or Creator Instagram account linked to a Facebook Page is required.
           EOF
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" release-assets/* --clobber
+            gh release upload "$tag" release-assets/*.exe release-assets/*.dmg release-assets/SHA256SUMS release-assets/RELEASE-SIGNING-KEY.asc --clobber
             gh release edit "$tag" --title "Instagram Posting MCP Bridge ${tag}" --notes-file release-notes.md
           else
-            gh release create "$tag" release-assets/* \
+            gh release create "$tag" release-assets/*.exe release-assets/*.dmg release-assets/SHA256SUMS release-assets/RELEASE-SIGNING-KEY.asc \
               --title "Instagram Posting MCP Bridge ${tag}" \
               --notes-file release-notes.md \
               --target "$GITHUB_SHA"
