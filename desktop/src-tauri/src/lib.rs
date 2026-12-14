@@ -504,7 +504,7 @@ fn build_main_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<Webvi
                 "tauri" | "about" | "data" | "blob" => true,
                 "http" | "https" => {
                     let host = url.host_str().unwrap_or("");
-                    if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+                    if host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "tauri.localhost" {
                         true
                     } else {
                         // External links (Meta pages, help, OAuth help, ...)

@@ -321,7 +321,7 @@ export function getAutostartStatus(opts: AutostartOptions = {}): AutostartStatus
   } else if (platform === "win32") {
     const query = (value: string): boolean | null => {
       try {
-        execFileSync("reg", ["query", WIN_RUN_KEY, "/v", value], { timeout: 10_000, windowsHide: true });
+        execFileSync("reg", ["query", WIN_RUN_KEY, "/v", value], { timeout: 3_000, windowsHide: true });
         return true;
       } catch (e) {
         // reg query exits 1 when the value is absent; ENOENT (no reg.exe,

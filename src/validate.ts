@@ -44,7 +44,7 @@ export function ffprobeAvailable(opts: ProbeOptions = {}): boolean {
   ];
   for (const bin of candidates) {
     try {
-      execFileSync(bin, ["-version"], { encoding: "utf-8", timeout: 10_000, windowsHide: true, env: opts.env ?? process.env });
+      execFileSync(bin, ["-version"], { encoding: "utf-8", timeout: 3_000, windowsHide: true, env: opts.env ?? process.env });
       if (!opts.exeDir && !opts.env) ffprobeCache = true;
       return true;
     } catch (e) {

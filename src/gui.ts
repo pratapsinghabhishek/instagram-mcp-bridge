@@ -1421,11 +1421,19 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <script>
 const T=new URLSearchParams(location.search).get('t')||'';
 let state=null, pickIndex=null, allowUpgradeFailure=false, postTab='reel';
-async function api(path,body){const r=await fetch(path,{method:body===undefined?'GET':'POST',
-headers:{'Content-Type':'application/json','X-Gui-Token':T},body:body===undefined?undefined:JSON.stringify(body)});
+async function api(path,body){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),20000);
+let r;try{r=await fetch(path,{method:body===undefined?'GET':'POST',signal:ctl.signal,
+headers:{'Content-Type':'application/json','X-Gui-Token':T},body:body===undefined?undefined:JSON.stringify(body)});}finally{clearTimeout(timer);}
 const j=await r.json().catch(()=>({ok:false,error:'Bad response'}));return{status:r.status,j};}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-async function load(){const{ j}=await api('/api/status');state=j;
+async function load(){let j;try{({j}=await api('/api/status'));}catch(e){
+document.getElementById('statusPill').textContent='Could not load — retrying…';
+document.getElementById('accounts').innerHTML='<p class="hint err">The bridge did not answer. Retrying automatically — if this stays, quit the app from the tray and reopen it.</p>';
+setTimeout(load,3000);return;}
+if(!j||!j.ok){document.getElementById('statusPill').textContent='Could not load — retrying…';
+document.getElementById('accounts').innerHTML='<p class="hint err">'+esc((j&&j.error)||'The bridge did not answer.')+' Retrying automatically.</p>';
+setTimeout(load,3000);return;}
+state=j;
 document.getElementById('mcpConfig').textContent=j.mcpConfig||'';
 const la=j.localAi||{};const lh=la.http||{};
 document.getElementById('lmStudioConfig').textContent=la.lmStudioConfig||'';
@@ -1849,6 +1857,7 @@ try{const dt=new DataTransfer();dt.items.add(file);input.files=dt.files;
 msg.textContent='Added '+file.name+' as a '+(isVideo?'reel':'feed photo')+'. Add the caption, then publish — or switch to Story above if it should be a story.';
 }catch(err){msg.textContent='Could not attach the dropped file — use the file picker below instead.';}});}
 setupDropZone();
+loadPower();
 load();
 setInterval(()=>{loadRelay();loadTransfer();loadPower();loadApproval();loadScheduledStories();},3000);
 </script></body></html>`;
