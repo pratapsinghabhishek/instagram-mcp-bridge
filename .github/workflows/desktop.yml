@@ -1,0 +1,264 @@
+# Desktop app builds: Tauri v2 shell + Node SEA sidecar core.
+#
+# Triggers:
+#   - push to main (only when bridge/desktop code changes) -> build +
+#     publish/update the GitHub Release for the current version
+#   - version tags (v*) -> build + publish/update that release
+#     (the version guard fails the build if the tag does not match
+#     package.json, so a mistagged release can never ship)
+#   - manual dispatch -> build + workflow artifacts only, no release
+#
+# Note: the paths filter also applies to tag pushes; a tag whose tip
+# commit touches none of these paths would be skipped — but that same
+# commit on main already built and published the release, so nothing
+# is lost. Tag the release commit itself, as usual.
+#
+# Public-repo GitHub-hosted runners are free; each job builds natively
+# on its own OS/arch because the SEA sidecar embeds the host Node
+# binary (no cross-compilation). macOS arm64 and x64 are separate
+# DMGs by design.
+name: Desktop
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "src/**"
+      - "desktop/**"
+      - "package.json"
+      - "package-lock.json"
+      - "backend/package.json"
+      - "scripts/check-versions.mjs"
+      - "RELEASE-SIGNING-KEY.asc"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+# Build jobs only read; the release job opts into contents: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64 (NSIS)
+            target: x86_64-pc-windows-msvc
+            bundles: nsis
+            artifact: instagram-bridge-windows-x64
+          - os: macos-15 # Apple Silicon runner
+            label: macOS arm64 (DMG)
+            target: aarch64-apple-darwin
+            bundles: dmg
+            artifact: instagram-bridge-macos-arm64
+          - os: macos-15-intel # Intel runner (macos-13 was retired)
+            label: macOS x64 (DMG)
+            target: x86_64-apple-darwin
+            bundles: dmg
+            artifact: instagram-bridge-macos-x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      # Fail fast if any version in the repo disagrees (core, backend,
+      # desktop shell, MCP serverInfo, /health) or a tag mismatches.
+      - name: Version guard
+        env:
+          EXPECTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: node scripts/check-versions.mjs
+
+      # Bridge core (repo root): install + TypeScript build -> dist/
+      - name: Install core dependencies
+        run: npm ci
+
+      - name: Build bridge core
+        run: npm run build
+
+      # Desktop shell tooling (Tauri CLI, esbuild, postject)
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      # Icons are generated, never committed (desktop/.gitignore):
+      # Pillow draws the full set Tauri needs into src-tauri/icons/.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate icons
+        run: |
+          python -m pip install "Pillow>=10,<12"
+          python desktop/scripts/make-icons.py
+          python -c "import pathlib,sys; d=pathlib.Path('desktop/src-tauri/icons'); need=['32x32.png','128x128.png','128x128@2x.png','icon.png','icon.ico','icon.icns']; missing=[n for n in need if not (d/n).is_file()]; print('missing icons:',missing) if missing else print('icons OK:',need); sys.exit(1 if missing else 0)"
+
+      # Node SEA sidecar, named for Tauri externalBin:
+      # desktop/src-tauri/binaries/instagram-bridge-core-<target>[.exe]
+      # --smoke runs the binary (--list-tools) to prove SEA injection worked.
+      - name: Build sidecar core binary
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: node desktop/scripts/build-sidecar.mjs --skip-core-build --smoke
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      # Builds the shell and bundles NSIS (Windows) / DMG (macOS).
+      # TARGET_TRIPLE must reach the tauri step too: tauri.conf.json's
+      # beforeBuildCommand re-runs build-sidecar.mjs, which names the
+      # sidecar from it. Signing: none on Windows (SmartScreen note in
+      # desktop/README.md); macOS ad-hoc via signingIdentity "-" in
+      # tauri.conf.json — no paid certificate, no notarization
+      # (Gatekeeper note in desktop/README.md).
+      - name: Build desktop app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          APPLE_SIGNING_IDENTITY: "-"
+        with:
+          projectPath: desktop
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      # Packaged-build test (macOS): mount the DMG we are about to
+      # ship, run the sidecar from inside the packaged .app, and
+      # verify ad-hoc signing + allow-jit entitlement on both the app
+      # and the Node sidecar (V8 JIT needs it; a missing entitlement
+      # would crash the sidecar on a real Mac).
+      - name: Packaged-build test (macOS DMG)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          dmg=$(find "desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg" -name '*.dmg' | head -n 1)
+          test -n "$dmg"
+          mount=/tmp/bridge-dmg
+          mkdir -p "$mount"
+          hdiutil attach "$dmg" -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount" || true' EXIT
+          app=$(find "$mount" -maxdepth 1 -name '*.app' | head -n 1)
+          test -d "$app"
+          sidecar="$app/Contents/MacOS/instagram-bridge-core"
+          test -x "$sidecar"
+          "$sidecar" --list-tools | grep -q transfer_access
+          codesign --verify --strict "$app"
+          codesign --verify --strict "$sidecar"
+          codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
+          codesign -d --entitlements :- "$sidecar" 2>/dev/null | grep -q 'com.apple.security.cs.allow-jit'
+          echo "Packaged macOS build OK: $app (sidecar runs, ad-hoc signed, allow-jit present)"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
+  # Publish (or refresh) the GitHub Release with the three installers
+  # + SHA256SUMS + RELEASE-SIGNING-KEY.asc (public key). Only real
+  # pushes publish — manual dispatch is for test builds and must never
+  # touch the release.
+  #
+  # Anti-tamper: CI cannot GPG-sign (the private key lives only in
+  # .private/ on the maintainer machine, never in CI). After this job,
+  # the maintainer runs scripts/sign-release.sh vX.Y.Z locally: it
+  # downloads these assets, verifies SHA256SUMS, signs every installer
+  # + SHA256SUMS (detached .asc), and uploads the signatures. Until
+  # the .asc files appear, the release is checksummed but not yet
+  # signed — the release notes say so plainly.
+  release:
+    name: GitHub Release
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: instagram-bridge-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          shopt -s nullglob
+          installers=( *.exe *.dmg )
+          if [ "${#installers[@]}" -ne 3 ]; then
+            echo "Expected 3 installers (NSIS + 2 DMGs), found ${#installers[@]}:"
+            ls -la
+            exit 1
+          fi
+          sha256sum "${installers[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          cp RELEASE-SIGNING-KEY.asc release-assets/
+          version="$(node -p "require('./package.json').version")"
+          tag="v${version}"
+          cat > release-notes.md <<EOF
+          Instagram Posting MCP Bridge ${tag} — desktop app for Windows and macOS.
+
+          Lets your AI post reels, feed posts and stories to Instagram and read insights, from your own computer. Works with Claude Code, Codex, Cursor, VS Code, Claude Desktop, Gemini CLI, Windsurf, web AIs (Claude.ai / ChatGPT / Gemini), and local AI / your own agent (LM Studio, Open WebUI, Ollama routes — see LOCAL-AI.md). Your Instagram token stays on your computer.
+
+          ## Download
+          - Windows x64: the \`.exe\` installer (per-user, no admin needed)
+          - Mac Apple Silicon (M1/M2/M3…): the \`aarch64\` \`.dmg\`
+          - Mac Intel: the \`x64\` \`.dmg\`
+          - \`SHA256SUMS\`: SHA-256 checksums for all three installers
+          - \`RELEASE-SIGNING-KEY.asc\`: the public GPG key for verifying signatures
+          - \`<file>.asc\`: detached GPG signature for each installer and for \`SHA256SUMS\` (added by the maintainer's local signing step right after CI — if the \`.asc\` files are not here yet, signing is still pending)
+
+          ## Please read before installing
+          These builds are **not code-signed** (no paid certificate) and the macOS app is **not notarized**, so your computer will warn you the first time. That warning is expected for a new unsigned app — but verify the file first:
+          **Download only from official sources:** this GitHub Release, or our TubeMarket listing. Never from a file-sharing link, DM, ad, or re-upload site — a modified copy cannot be prevented for an unsigned app, so the checksum + signature below are your proof the file is genuine.
+          1. Check the SHA-256 checksum matches \`SHA256SUMS\` (Windows PowerShell: \`Get-FileHash <file>\`; macOS Terminal: \`shasum -a 256 <file>\`). If it does not match, do not run the file.
+          2. Verify the GPG signature: \`gpg --import RELEASE-SIGNING-KEY.asc\`, check the fingerprint is \`ECF44331323480946DE8CA701DD0739257C2E032\` (ed25519/1DD0739257C2E032), then \`gpg --verify <file>.asc <file>\` and \`gpg --verify SHA256SUMS.asc SHA256SUMS\`. "Good signature" from that fingerprint = the genuine file.
+          3. Optional: paste the SHA-256 hash into VirusTotal search (virustotal.com) to see the scan report for exactly this file.
+          4. Windows: **More info → Run anyway**. macOS: **right-click the app → Open → Open**.
+          5. **Never import a certificate** into your computer or disable Gatekeeper/SmartScreen to silence the warning — we will never ask you to. The checksum + GPG signature are the checks that matter.
+
+          One-click Connect Instagram is available now for the app team and invited testers; public access opens after Meta App Review. Until then, other users connect their own Meta App with the guided setup in the app (about 10–15 minutes). A Business or Creator Instagram account linked to a Facebook Page is required.
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+            gh release edit "$tag" --title "Instagram Posting MCP Bridge ${tag}" --notes-file release-notes.md
+          else
+            gh release create "$tag" release-assets/* \
+              --title "Instagram Posting MCP Bridge ${tag}" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA"
+          fi
+          echo "Release $tag published/updated with ${#installers[@]} installers + SHA256SUMS + RELEASE-SIGNING-KEY.asc."
+          echo "NEXT (maintainer, local only): scripts/sign-release.sh $tag  # adds .asc signatures; CI cannot sign."
