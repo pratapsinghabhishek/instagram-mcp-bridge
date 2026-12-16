@@ -63,7 +63,12 @@
 
 - The bridge asks Meta for only: `instagram_basic`,
   `instagram_content_publish`, `instagram_manage_insights`,
-  `pages_read_engagement`, `pages_show_list`.
+  `pages_read_engagement`, `pages_show_list`, `pages_manage_posts`
+  (Facebook route; the last only enables optional Page cross-posting,
+  off by default and asked about every time). The Instagram Login
+  route asks only `instagram_business_basic`,
+  `instagram_business_content_publish`,
+  `instagram_business_manage_insights`.
 - It never asks for DMs, passwords, or your Meta login. It never
   reads your followers' private data.
 - The desktop installer is per-user (NSIS `currentUser`): no admin

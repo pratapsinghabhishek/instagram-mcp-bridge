@@ -53,6 +53,7 @@ export interface ScheduledStory {
   account?: string;
   account_username?: string;
   publish_at: string;
+  cross_post_facebook?: boolean;
   status: ScheduledStoryStatus;
   created_at: string;
   attempts: number;
@@ -123,6 +124,7 @@ export function enqueueScheduledStory(
     publish_at: string;
     owned_file?: boolean;
     media_sha256?: string;
+    cross_post_facebook?: boolean;
   },
   opts: QueueOpts = {},
 ): ScheduledStory {
@@ -140,6 +142,7 @@ export function enqueueScheduledStory(
     attempts: 0,
     ...(input.owned_file ? { owned_file: true } : {}),
     ...(input.media_sha256 ? { media_sha256: input.media_sha256 } : {}),
+    ...(input.cross_post_facebook ? { cross_post_facebook: true } : {}),
   };
   const queue = listScheduledStories(opts);
   queue.push(entry);
@@ -198,6 +201,7 @@ export type StoryPostFn = (args: {
   _client?: string;
   _trusted_approval?: boolean;
   _media_sha256?: string;
+  cross_post_facebook?: boolean;
 }) => Promise<Record<string, unknown>>;
 
 async function sha256OfLocalFile(path: string): Promise<string | null> {
@@ -292,6 +296,7 @@ export async function runDueScheduledStories(
           _client: "scheduled-story",
           _trusted_approval: true,
           _media_sha256: due.media_sha256,
+          cross_post_facebook: Boolean(due.cross_post_facebook),
         });
       } catch (e) {
         outcome = { ok: false, error: e instanceof Error ? e.message : String(e) };

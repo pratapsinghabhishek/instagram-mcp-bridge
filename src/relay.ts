@@ -88,7 +88,9 @@ export function relayMcpInstructions(configPath?: string): string {
     approvalInstructions(configPath) +
     " Before any settings change, show the user the exact change and only proceed after they approve. " +
     "Read tools (list_posts, insights, list_accounts, bridge_status) are safe to call without approval. " +
-    "Post to exactly one account — the default, or the one the user named."
+    "Post to exactly one account — the default, or the one the user named. " +
+    "Before every post, ask the user whether they also want it on their linked Facebook Page; " +
+    "only set cross_post_facebook=true after they say yes, and never assume either way."
   );
 }
 /** Back-compat snapshot (ask-mode wording); prefer relayMcpInstructions(). */

@@ -208,7 +208,7 @@ test("backward compat: .env single account appears as default 'default'", async 
     const { payload, raw } = await b.client.call("list_accounts", {});
     assert.equal(payload.ok, true);
     assert.equal(payload.count, 1);
-    assert.deepEqual(payload.accounts, [{ id: "default", username: "default", is_default: true, token_expires_in_days: null, token_expires_soon: false }]);
+    assert.deepEqual(payload.accounts, [{ id: "default", username: "default", is_default: true, token_expires_in_days: null, token_expires_soon: false, connection_route: "facebook", facebook_page: null }]);
     assert.equal(payload.default_account_id, "default");
     assertNoSecrets(raw);
   } finally {
@@ -239,8 +239,8 @@ test("multi-account: list_accounts shows both, default is stud-playz, no secrets
     assert.equal(payload.ok, true);
     assert.equal(payload.count, 2);
     assert.deepEqual(payload.accounts, [
-      { id: "stud-playz", username: "stud.playz", is_default: true, token_expires_in_days: null, token_expires_soon: false },
-      { id: "builderji", username: "w.builderji", is_default: false, token_expires_in_days: null, token_expires_soon: false },
+      { id: "stud-playz", username: "stud.playz", is_default: true, token_expires_in_days: null, token_expires_soon: false, connection_route: "facebook", facebook_page: null },
+      { id: "builderji", username: "w.builderji", is_default: false, token_expires_in_days: null, token_expires_soon: false, connection_route: "facebook", facebook_page: null },
     ]);
     assert.equal(payload.default_account_id, "stud-playz");
     assertNoSecrets(raw);

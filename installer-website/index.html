@@ -81,7 +81,7 @@
       <div class="sidebar-foot">
         <div class="sb-status">
           <span class="sb-dot" aria-hidden="true"></span>
-          <span>Installer: <strong>v1.1.9 available</strong></span>
+          <span>Installer: <strong>v1.2.0 available</strong></span>
         </div>
         <p class="sb-note">Made by Abhishek, a student. Free, open source, MIT licensed.</p>
         <div class="sb-links">
@@ -192,7 +192,7 @@
             <h2 class="h-sm">Where things stand today</h2>
             <div class="grid grid-4">
               <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 14 tools</h3><p>The MCP server and its 14 tools are written and tested.</p></div>
-              <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.1.9</h3><p>Desktop app for Windows and macOS, published on GitHub. Not code-signed, so SmartScreen / Gatekeeper will warn on first install — verify the SHA-256 checksum and GPG signature first. Never import a certificate.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.2.0</h3><p>Desktop app for Windows and macOS, published on GitHub. Not code-signed, so SmartScreen / Gatekeeper will warn on first install — verify the SHA-256 checksum and GPG signature first. Never import a certificate.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Startup mode tool</h3><p><code>set_startup_mode</code> is built and tested. Your AI can switch modes any time, after your Yes.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-warn">Not done yet</span><h3>Scans</h3><p>VirusTotal and Defender scans will be run before release.</p></div>
             </div>
@@ -288,13 +288,13 @@
               <!-- Step 3 -->
               <div class="step-panel" data-step="3">
                 <h3 tabindex="-1">Download the installer</h3>
-                <p>v1.1.9 desktop app is published on GitHub Releases. Pick the installer for <strong data-os-name>Windows</strong> below. Download only from this official release (or our TubeMarket listing).</p>
+                <p>v1.2.0 desktop app is published on GitHub Releases. Pick the installer for <strong data-os-name>Windows</strong> below. Download only from this official release (or our TubeMarket listing).</p>
                 <ul class="plain-list">
-                  <li data-os="windows"><strong>Windows (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.1.9/Instagram.Bridge_1.1.9_x64-setup.exe">Instagram Bridge 1.1.9 x64 setup</a> (24 MB)</li>
-                  <li data-os="macos"><strong>macOS, Apple Silicon (M1/M2/M3/M4):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.1.9/Instagram.Bridge_1.1.9_aarch64.dmg">Instagram Bridge 1.1.9 aarch64 DMG</a> (40 MB)</li>
-                  <li data-os="macos"><strong>macOS, Intel:</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.1.9/Instagram.Bridge_1.1.9_x64.dmg">Instagram Bridge 1.1.9 x64 DMG</a> (41 MB)</li>
+                  <li data-os="windows"><strong>Windows (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.2.0/Instagram.Bridge_1.2.0_x64-setup.exe">Instagram Bridge 1.2.0 x64 setup</a> (24 MB)</li>
+                  <li data-os="macos"><strong>macOS, Apple Silicon (M1/M2/M3/M4):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.2.0/Instagram.Bridge_1.2.0_aarch64.dmg">Instagram Bridge 1.2.0 aarch64 DMG</a> (40 MB)</li>
+                  <li data-os="macos"><strong>macOS, Intel:</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.2.0/Instagram.Bridge_1.2.0_x64.dmg">Instagram Bridge 1.2.0 x64 DMG</a> (41 MB)</li>
                 </ul>
-                <p>Also download from the same release page: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.1.9/SHA256SUMS">SHA256SUMS</a> and <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.1.9/RELEASE-SIGNING-KEY.asc">the GPG public key</a> to verify your download. Never import a certificate.</p>
+                <p>Also download from the same release page: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.2.0/SHA256SUMS">SHA256SUMS</a> and <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.2.0/RELEASE-SIGNING-KEY.asc">the GPG public key</a> to verify your download. Never import a certificate.</p>
                 <div class="callout callout-warn">
                   <svg class="ic callout-icon"><use href="#i-alert"/></svg>
                   <div>
@@ -335,7 +335,7 @@
                       <li><h4>Add the products</h4><p>In the app dashboard click <strong>Add Product</strong> and add <strong>Instagram</strong>, then add <strong>Facebook Login</strong> the same way.</p></li>
                       <li><h4>Link Page and Instagram</h4><p>In the app's Instagram settings, connect the Facebook Page that is linked to your Instagram Business or Creator account.</p></li>
                       <li><h4>Paste the redirect URI</h4><p>Open <strong>Facebook Login → Settings</strong> and paste <code>http://localhost:18787/oauth/callback</code> into <strong>Valid OAuth Redirect URIs</strong>, then Save. This local address is how Facebook sends the approval back to the bridge on your PC.</p></li>
-                      <li><h4>Click Connect Instagram</h4><p>Back in the bridge dashboard, enter your App ID + App Secret and click <strong>Connect Instagram</strong>. Facebook asks for the five permissions itself — just approve your Page and Instagram account.</p></li>
+                      <li><h4>Click Connect Instagram</h4><p>Back in the bridge dashboard, enter your App ID + App Secret and click <strong>Connect Instagram</strong>. Facebook asks for the six permissions itself — just approve your Page and Instagram account.</p></li>
                       <li><h4>No ID hunting</h4><p>The wizard finds your Instagram account from your Page itself — you do not need to copy any ID.</p></li>
                       <li><h4>Token lasts ~60 days</h4><p>The connection gives a token valid for about 60 days. Your App Secret is used once and never saved.</p></li>
                       <li><h4>Wizard saves it</h4><p>After a read-only check passes, the wizard saves the account securely on your PC. Never paste the token in chat.</p></li>

@@ -100,7 +100,7 @@ test("status + config copy data, setup verify-save, token never returned", async
     const st = await call("/api/status");
     assert.equal(st.j.ok, true);
     assert.match(st.j.mcpConfig, /instagram-bridge/);
-    assert.equal(st.j.permissions.length, 5);
+    assert.equal(st.j.permissions.length, 6);
     const r = await call("/api/setup", { token: "SHORT_TOKEN", appId: "12345", appSecret: "APP_SECRET" });
     assert.equal(r.j.ok, true);
     assert.equal(r.j.username, "creator.one");

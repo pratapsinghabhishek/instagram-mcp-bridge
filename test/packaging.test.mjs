@@ -110,7 +110,7 @@ test("--connect: full loop saves account, ticket + refresh, no token in .env", a
     { BRIDGE_HOME: home, BRIDGE_TOKEN_STORE: "off" },
   );
   try {
-    const startUrl = await waitFor(() => output().match(/https?:\/\/\S+\/oauth\/instagram\/start\S*/)?.[0]);
+    const startUrl = await waitFor(() => output().match(/https?:\/\/\S+\/oauth\/instagram-login\/start\S*/)?.[0]);
     const u = new URL(startUrl);
     const returnTo = u.searchParams.get("return_to");
     const deliveryToken = u.searchParams.get("delivery_token");

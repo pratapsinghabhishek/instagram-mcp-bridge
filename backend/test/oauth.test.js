@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildAuthUrl, redirectUri, exchangeCodeForShortToken, exchangeForLongLivedToken, resolveInstagramAccount, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage } from "../src/oauth.js";
+import { buildAuthUrl, redirectUri, exchangeCodeForShortToken, exchangeForLongLivedToken, resolveInstagramAccount, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, buildIgLoginAuthUrl, igLoginRedirectUri, runIgLoginExchange, IG_LOGIN_SCOPES } from "../src/oauth.js";
 
 const DEPS = {
   fetchFn: null, // set per test
@@ -26,7 +26,7 @@ test("redirectUri is built from the public URL", () => {
   assert.equal(redirectUri("https://bridge.example.com/", "v21.0"), "https://bridge.example.com/oauth/instagram/callback");
 });
 
-test("buildAuthUrl asks for exactly the five permissions the bridge needs", () => {
+test("buildAuthUrl asks for exactly the six permissions the bridge needs", () => {
   const url = new URL(buildAuthUrl({ oauthBase: "https://www.facebook.com", appId: "APP123", apiVersion: "v21.0", redirectUri: DEPS.redirectUri, state: "s.d" }));
   assert.equal(url.hostname, "www.facebook.com");
   assert.equal(url.pathname, "/v21.0/dialog/oauth");
@@ -38,6 +38,7 @@ test("buildAuthUrl asks for exactly the five permissions the bridge needs", () =
     "instagram_manage_insights",
     "pages_read_engagement",
     "pages_show_list",
+    "pages_manage_posts",
   ]);
 });
 
@@ -202,4 +203,40 @@ test("callback error page: friendly HTML, error delivery POST, escaped message",
   const plain = renderCallbackErrorPage({ message: "Expired." });
   assert.ok(plain.includes("Expired."));
   assert.ok(plain.includes("var payload = null"));
+});
+
+test("Instagram Login: auth URL, scopes, redirect URI", () => {
+  assert.equal(igLoginRedirectUri("https://bridge.example.com/"), "https://bridge.example.com/oauth/instagram-login/callback");
+  const url = new URL(buildIgLoginAuthUrl({ igAppId: "IGAPP", redirectUri: igLoginRedirectUri("https://bridge.example.com"), state: "s.d" }));
+  assert.equal(url.hostname, "www.instagram.com");
+  assert.equal(url.pathname, "/oauth/authorize");
+  assert.equal(url.searchParams.get("client_id"), "IGAPP");
+  assert.deepEqual(url.searchParams.get("scope").split(","), IG_LOGIN_SCOPES);
+  assert.ok(IG_LOGIN_SCOPES.includes("instagram_business_manage_insights"));
+});
+
+test("Instagram Login exchange: code -> short -> long -> profile (data wrapper)", async () => {
+  const fetchFn = async (url, init = {}) => {
+    const u = String(url);
+    if (u.startsWith("https://api.instagram.com/oauth/access_token")) {
+      assert.equal(init.method, "POST");
+      return { ok: true, status: 200, json: async () => ({ data: [{ access_token: "IG_SHORT", user_id: 111, permissions: "x" }] }) };
+    }
+    if (u.startsWith("https://graph.instagram.com/access_token")) {
+      return { ok: true, status: 200, json: async () => ({ access_token: "IG_LONG", token_type: "bearer", expires_in: 5183944 }) };
+    }
+    if (u.includes("/me?")) {
+      return { ok: true, status: 200, json: async () => ({ user_id: "111", username: "iguser", account_type: "Business" }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: { message: "not mocked " + u } }) };
+  };
+  const r = await runIgLoginExchange(
+    { fetchFn, igAppId: "IGAPP", igAppSecret: "IGSECRET", redirectUri: "https://bridge.example.com/oauth/instagram-login/callback" },
+    "CODE#_",
+  );
+  assert.equal(r.route, "instagram");
+  assert.equal(r.igUserId, "111");
+  assert.equal(r.igUsername, "iguser");
+  assert.equal(r.pageId, null);
+  assert.ok(r.expiresAt > Date.now());
 });

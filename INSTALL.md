@@ -249,8 +249,8 @@ Facebook Page link, creating the app (Business type; no
 Instagram/Facebook/Meta words in the name), adding the Instagram and
 Facebook Login products, pasting one fixed local redirect URI
 (`http://localhost:18787/oauth/callback`) into Facebook Login
-settings. Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 5 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then enter your App ID + App Secret and click
-**Connect with my app** — Facebook requests the 5 permissions itself,
+settings. Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 6 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then enter your App ID + App Secret and click
+**Connect with my app** — Facebook requests the 6 permissions itself,
 you approve your Page and Instagram account, and the bridge receives
 a ~60-day token (secret used once, never saved). No Graph API
 Explorer, no token copy-paste. It finds and

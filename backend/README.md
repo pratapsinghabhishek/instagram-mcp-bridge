@@ -275,12 +275,13 @@ Create the app once at https://developers.facebook.com
 5. **Permissions to request** (the backend asks for exactly these):
    `instagram_basic`, `instagram_content_publish`,
    `instagram_manage_insights`, `pages_read_engagement`,
-   `pages_show_list`.
+   `pages_show_list`, `pages_manage_posts` (optional Facebook Page
+   cross-posting; already-connected users must reconnect to grant it).
 5b. **Facebook Login for Business configuration (required for
    one-click):** Add product → **Facebook Login for Business** →
    Configurations → Create configuration: General variation, **user
    access token**, assets **Pages + Instagram accounts** (not ad
-   accounts), exactly the 5 permissions above (remove template extras
+   accounts), exactly the 6 permissions above (remove template extras
    like `ads_management`, `instagram_manage_messages`). Copy the
    **Configuration ID** (non-secret) → backend env `META_CONFIG_ID`,
    and confirm the redirect URI from step 4 is registered under
@@ -299,6 +300,22 @@ Create the app once at https://developers.facebook.com
    a **Facebook Page** — otherwise `/me/accounts` finds no IG account
    and the callback fails with a clear message telling the user what
    to fix.
+8. **Instagram Login route (main connect route, no Facebook needed):**
+   this needs a **separate** Meta app — one app can use Facebook Login
+   OR Instagram Login, not both. In that app add the **Instagram**
+   product → **API setup with Instagram login** → Business login
+   settings: copy the **Instagram App ID** → `META_IG_APP_ID` and
+   **Instagram App Secret** → `META_IG_APP_SECRET`, and register the
+   redirect URI exactly:
+   `https://<your-hosting-address>/oauth/instagram-login/callback`
+   (HTTPS required). Scopes requested: `instagram_business_basic`,
+   `instagram_business_content_publish`,
+   `instagram_business_manage_insights`. Without the env vars the
+   route answers 503 with setup steps and the dashboard explains.
+   Honest note (Dec 2026): Meta made Instagram Login legacy for new
+   apps and pushes Unified Login — a brand-new app may not be offered
+   "API setup with Instagram login" at all; existing/eligible apps
+   keep working. Verify in the dashboard before promising this route.
 
 ## Hosting — deployed (Render + Neon, 2026-12-03)
 

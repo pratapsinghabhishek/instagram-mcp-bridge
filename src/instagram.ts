@@ -24,7 +24,7 @@
  * A temporary-upload helper is a planned later step, not v1.
  */
 import { basename } from "node:path";
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, statSync, readFileSync } from "node:fs";
 import { config, credentialsStatus } from "./config.js";
 import { isUrl } from "./validate.js";
 import { canCallLiveFor, publicAccount, type Account } from "./accounts.js";
@@ -37,8 +37,11 @@ export interface DryRunResult {
   note: string;
 }
 
-function apiBase(): string {
-  return `https://graph.facebook.com/${config.igApiVersion}`;
+function apiBase(account?: Account): string {
+  // Instagram Login accounts use graph.instagram.com with an Instagram
+  // User token; Facebook Login accounts use graph.facebook.com.
+  const host = account?.route === "instagram" ? "graph.instagram.com" : "graph.facebook.com";
+  return `https://${host}/${config.igApiVersion}`;
 }
 
 export function resolveMediaUrl(fileOrUrl: string): string | null {
@@ -64,13 +67,16 @@ async function graph(
   path: string,
   method: "GET" | "POST" = "GET",
   params: Record<string, string | number | boolean | undefined> = {},
+  // Internal only: Page access token fetch for cross-posting. The raw
+  // response contains a token and must NEVER reach tool output/logs.
+  raw = false,
 ): Promise<unknown> {
   const body = new URLSearchParams();
   body.set("access_token", account.ig_access_token);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined) body.set(k, String(v));
   }
-  const url = `${apiBase()}${path}`;
+  const url = `${apiBase(account)}${path}`;
   const res = await fetch(method === "GET" ? `${url}?${body}` : url, {
     method,
     headers: method === "POST" ? { "Content-Type": "application/x-www-form-urlencoded" } : undefined,
@@ -83,7 +89,7 @@ async function graph(
       redactSecretsInString(`Instagram Graph API error (${res.status}${err?.code ? ` / code ${err.code}` : ""}): ${err?.message ?? JSON.stringify(sanitizeForOutput(json))}`),
     );
   }
-  return sanitizeForOutput(json);
+  return raw ? json : sanitizeForOutput(json);
 }
 
 export async function createContainer(account: Account, params: Record<string, string | number | boolean | undefined>): Promise<string> {
@@ -302,4 +308,141 @@ export async function updateMedia(account: Account, mediaId: string, params: Rec
     return { dry_run: true, simulated: "update_media", media_id: mediaId, account: publicAccount(account), note: dryRunNote("update_media"), applied: allowed };
   }
   return graph(account, `/${mediaId}`, "POST", allowed);
+}
+
+// ---------------------------------------------------------------------------
+// Optional Facebook Page cross-post (facebook-route accounts only).
+// Needs the pages_manage_posts permission; tokens connected before it was
+// requested will fail here with a clear reconnect message, while the
+// Instagram post itself still succeeds (caller merges the result).
+// ---------------------------------------------------------------------------
+export interface CrossPostResult {
+  ok: boolean;
+  facebook_post_id?: string;
+  facebook_page?: string | null;
+  scheduled?: boolean;
+  error?: string;
+}
+
+async function pageTokenAndId(account: Account): Promise<{ pageId: string; pageName: string | null; pageToken: string }> {
+  if (account.route === "instagram") {
+    throw new Error("This account connected with Instagram Login, so there is no Facebook Page to cross-post to. Connect the Facebook route to cross-post.");
+  }
+  let pageId = account.page_id ?? null;
+  let pageName = account.page_name ?? null;
+  if (!pageId) {
+    // Accounts connected before page_id was stored: rediscover it.
+    const j = (await graph(account, "/me/accounts", "GET", {
+      fields: "instagram_business_account{id},name", limit: 100,
+    })) as { data?: Array<Record<string, unknown>> };
+    for (const page of j.data ?? []) {
+      const ig = page.instagram_business_account as { id?: string } | undefined;
+      if (ig?.id && String(ig.id) === account.ig_user_id) {
+        pageId = String(page.id); pageName = (page.name as string) ?? null; break;
+      }
+    }
+    if (!pageId) throw new Error("No Facebook Page linked to this Instagram account was found. Reconnect Instagram in the bridge app, approving your Page, then try cross-posting again.");
+  }
+  const j = (await graph(account, `/${pageId}`, "GET", { fields: "access_token,name" }, true)) as { access_token?: string; name?: string };
+  if (!j.access_token) {
+    throw new Error("Facebook did not return a Page access token. Reconnect Instagram in the bridge app and approve the pages_manage_posts permission, then try again.");
+  }
+  return { pageId, pageName: pageName ?? j.name ?? null, pageToken: j.access_token };
+}
+
+async function fbPost(url: string, form: FormData): Promise<Record<string, unknown>> {
+  const res = await fetch(url, { method: "POST", body: form });
+  const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || json.error) {
+    const err = json.error as { message?: string; code?: number } | undefined;
+    let msg = err?.message ?? `Facebook cross-post failed (${res.status}).`;
+    if (/permission|pages_manage_posts|#200|not authorized/i.test(msg)) {
+      msg += " This usually means the pages_manage_posts permission was not approved — reconnect Instagram in the bridge app (the Facebook configuration must include pages_manage_posts) and approve it, then cross-post again.";
+    }
+    throw new Error(redactSecretsInString(msg));
+  }
+  return sanitizeForOutput(json) as Record<string, unknown>;
+}
+
+function mediaForm(file: string, urlField: string): FormData {
+  const form = new FormData();
+  if (isUrl(file)) form.set(urlField, file);
+  else {
+    const buf = readFileSync(file);
+    form.set("source", new Blob([buf]), basename(file));
+  }
+  return form;
+}
+
+/** Publish the same media to the linked Facebook Page. Never throws. */
+export async function crossPostToFacebookPage(
+  account: Account,
+  args: { kind: "video" | "photo" | "story"; media_kind?: "image" | "video"; file: string; caption: string; publishAt?: string },
+): Promise<CrossPostResult> {
+  try {
+    if (!canCallLiveFor(account)) {
+      return { ok: true, facebook_post_id: fakeId("facebook"), facebook_page: account.page_name ?? null,
+        ...(args.publishAt ? { scheduled: true } : {}) };
+    }
+    const { pageId, pageName, pageToken } = await pageTokenAndId(account);
+    const ver = config.igApiVersion;
+    const schedule = (form: FormData) => {
+      if (args.publishAt && args.kind !== "story") {
+        form.set("published", "false");
+        form.set("scheduled_publish_time", String(Math.floor(Date.parse(args.publishAt) / 1000)));
+      }
+    };
+    let id: string | undefined;
+    if (args.kind === "video") {
+      const form = mediaForm(args.file, "file_url");
+      form.set("access_token", pageToken);
+      if (args.caption) form.set("description", args.caption);
+      schedule(form);
+      const j = await fbPost(`https://graph-video.facebook.com/${ver}/${pageId}/videos`, form);
+      id = String(j.id ?? "");
+    } else if (args.kind === "photo") {
+      const form = mediaForm(args.file, "url");
+      form.set("access_token", pageToken);
+      if (args.caption) form.set("caption", args.caption);
+      schedule(form);
+      const j = await fbPost(`https://graph.facebook.com/${ver}/${pageId}/photos`, form);
+      id = String(j.post_id ?? j.id ?? "");
+    } else if (args.media_kind === "video") {
+      // Page video story: start session, upload, finish.
+      const startForm = new FormData();
+      startForm.set("access_token", pageToken);
+      startForm.set("upload_phase", "start");
+      const start = await fbPost(`https://graph.facebook.com/${ver}/${pageId}/video_stories`, startForm);
+      const videoId = String(start.video_id ?? "");
+      const uploadUrl = String(start.upload_url ?? "");
+      if (!videoId || !uploadUrl.startsWith("https://rupload.facebook.com/")) {
+        throw new Error("Facebook did not return a video story upload session.");
+      }
+      const up = isUrl(args.file)
+        ? await fetch(uploadUrl, { method: "POST", headers: { Authorization: `OAuth ${pageToken}`, file_url: args.file } })
+        : await fetch(uploadUrl, { method: "POST", headers: { Authorization: `OAuth ${pageToken}`, "Content-Type": "application/octet-stream" }, body: readFileSync(args.file) });
+      if (!up.ok) throw new Error(`Facebook video story upload failed (${up.status}).`);
+      const fin = new FormData();
+      fin.set("access_token", pageToken);
+      fin.set("upload_phase", "finish");
+      fin.set("video_id", videoId);
+      const j = await fbPost(`https://graph.facebook.com/${ver}/${pageId}/video_stories`, fin);
+      id = String(j.post_id ?? j.id ?? videoId);
+    } else {
+      // Page photo story: unpublished photo, then photo_stories.
+      const form = mediaForm(args.file, "url");
+      form.set("access_token", pageToken);
+      form.set("published", "false");
+      const photo = await fbPost(`https://graph.facebook.com/${ver}/${pageId}/photos`, form);
+      const storyForm = new FormData();
+      storyForm.set("access_token", pageToken);
+      storyForm.set("photo_id", String(photo.id ?? ""));
+      const j = await fbPost(`https://graph.facebook.com/${ver}/${pageId}/photo_stories`, storyForm);
+      id = String(j.post_id ?? j.id ?? "");
+    }
+    return { ok: true, facebook_post_id: id || undefined, facebook_page: pageName,
+      ...(args.publishAt && args.kind !== "story" ? { scheduled: true } : {}) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }

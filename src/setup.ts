@@ -13,7 +13,7 @@
  *   3. Add Instagram + Facebook Login products, paste ONE fixed
  *      localhost redirect URI (copy button in the GUI)
  *   4. Paste App ID + App Secret here (masked), click Connect
- *      Instagram: Facebook OAuth asks for the 5 permissions itself,
+ *      Instagram: Facebook OAuth asks for the 6 permissions itself,
  *      approves Page+IG, and redirects the code to a loopback-only
  *      listener on this PC. No Graph API Explorer, no permission
  *      ticking, no token copy-paste. The secret is used once, in
@@ -53,6 +53,7 @@ export const SETUP_PERMISSIONS = [
   "instagram_manage_insights",
   "pages_read_engagement",
   "pages_show_list",
+  "pages_manage_posts",
 ] as const;
 
 export interface PromptIO {
@@ -515,7 +516,7 @@ const STEP_TEXT = {
     "     instead. If so, add that, create a configuration under",
     "     Facebook Login for Business -> Configurations (General,",
     "     user access token, Pages + Instagram accounts assets, the",
-    "     5 permissions the bridge asks for), and paste the address",
+    "     6 permissions the bridge asks for), and paste the address",
     "     above into Facebook Login for Business -> Settings.",
     "     Honest note: this newer path is not yet verified end-to-end",
     "     on a fresh app — if Connect fails there, tell us what",

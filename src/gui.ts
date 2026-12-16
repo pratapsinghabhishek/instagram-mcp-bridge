@@ -473,6 +473,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       const sum = pending.summary;
       const common = {
         caption: sum.caption, hashtags: sum.hashtags,
+        cross_post_facebook: Boolean(sum.cross_post_facebook),
         account: pending.request_account || undefined,
         user_approved: true, approval_id: approvalId,
         _client: "dashboard-approval",
@@ -693,8 +694,27 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
     }
 
     if (req.method === "POST" && url.pathname === "/api/connect/start") {
+      const connectBody = await readJson(req).catch(() => ({} as Record<string, unknown>));
+      const connectRoute = connectBody.route === "instagram" ? "instagram" : "facebook";
       if (connectPending && (connectPending.state === "starting" || connectPending.state === "waiting")) {
-        return sendJson(res, 400, { ok: false, error: "A connection is already in progress. Finish it in the Facebook tab, or cancel it first." });
+        return sendJson(res, 400, { ok: false, error: "A connection is already in progress. Finish it in the browser tab, or cancel it first." });
+      }
+      if (connectRoute === "instagram") {
+        // Preflight: the backend needs separate Instagram app credentials.
+        // If it says not configured, explain instead of opening a dead tab.
+        try {
+          const backend = (opts.connectOpts?.backend || config.backendUrl).replace(/\/$/, "");
+          const ctl = new AbortController();
+          const t = setTimeout(() => ctl.abort(), 8000);
+          const h = await fetch(`${backend}/health`, { signal: ctl.signal }).finally(() => clearTimeout(t));
+          const hj = (await h.json().catch(() => ({}))) as Record<string, unknown>;
+          if (hj.instagram_login_configured === false) {
+            return sendJson(res, 400, { ok: false, error:
+              "Instagram Login is not set up on the bridge server yet, so this button cannot work today. " +
+              "It needs a separate Meta app with the Instagram product and its Instagram App ID + Secret on the server. " +
+              "Use Connect with Facebook meanwhile — or ask the bridge owner to finish the Instagram Login setup." });
+          }
+        } catch { /* backend waking up — proceed; the start page will explain */ }
       }
       const pending: NonNullable<typeof connectPending> = { state: "starting", server: null, timer: null, result: null, error: null };
       connectPending = pending;
@@ -702,6 +722,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
         const fn = opts.connectFn ?? startConnect;
         try {
           pending.server = fn({
+            route: connectRoute,
             backend: opts.connectOpts?.backend,
             port: opts.connectOpts?.port ?? 0,
             envPath: opts.connectOpts?.envPath ?? opts.setupOpts?.envPath,
@@ -741,7 +762,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       pending.timer = setTimeout(() => {
         if (connectPending !== pending || pending.state !== "waiting") return;
         pending.state = "error";
-        pending.error = "The connection timed out waiting for Facebook approval. Nothing was saved — click Connect Instagram to try again.";
+        pending.error = "The connection timed out waiting for approval. Nothing was saved — click Connect to try again.";
         stopConnectListener();
       }, opts.connectTimeoutMs ?? 10 * 60_000);
       pending.timer.unref?.();
@@ -760,7 +781,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       if (!connectPending || connectPending.state !== "waiting" || !connectPending.server) {
         return sendJson(res, 400, { ok: false, error: "No connection is waiting. Click Connect Instagram first." });
       }
-      if (!code) return sendJson(res, 400, { ok: false, error: "Type the code shown on the Facebook page." });
+      if (!code) return sendJson(res, 400, { ok: false, error: "Type the code shown on the approval page." });
       const submit = (connectPending.server as Server & { submitPickupCode?: (c: string) => boolean }).submitPickupCode;
       if (!submit || !submit(code)) {
         return sendJson(res, 400, { ok: false, error: "That code could not be used. Check it and try again." });
@@ -907,6 +928,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       const cover = body.coverUploadId ? uploads.get(String(body.coverUploadId)) : undefined;
       const hashtags = Array.isArray(body.hashtags) ? body.hashtags.map(String) : String(body.hashtags ?? "").split(/\s+/).filter(Boolean);
       const caption = String(body.caption ?? "");
+      const crossPostFacebook = body.cross_post_facebook === true;
       const account = body.account ? String(body.account) : undefined;
       const publishAt = typeof body.publish_at === "string" && body.publish_at.trim() ? body.publish_at.trim() : undefined;
       // Exact bytes: the upload is already a bridge-owned copy; hash
@@ -954,6 +976,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
               : {}),
             caption,
             hashtags,
+            cross_post_facebook: crossPostFacebook,
             cover: cover?.path,
             publish_at: publishAt,
             account,
@@ -973,7 +996,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       let r: Record<string, unknown>;
       if (kind === "reel") {
         const fn = opts.postReelFn ?? postReelCore;
-        r = await fn({ file: media.path, caption, hashtags, cover: cover?.path, account, user_approved: true, ...trusted });
+        r = await fn({ file: media.path, caption, hashtags, cover: cover?.path, account, cross_post_facebook: crossPostFacebook, user_approved: true, ...trusted });
       } else if (kind === "story") {
         const fn = opts.postStoryFn ?? postStoryCore;
         r = await fn({
@@ -983,12 +1006,13 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
             : [".mp4", ".mov"].includes(extname(media.path).toLowerCase()) ? "video" : "image",
           caption,
           account,
+          cross_post_facebook: crossPostFacebook,
           user_approved: true,
           ...trusted,
         });
       } else {
         const fn = opts.postFeedFn ?? postFeedImageCore;
-        r = await fn({ file: media.path, caption, hashtags, account, user_approved: true, ...trusted });
+        r = await fn({ file: media.path, caption, hashtags, account, cross_post_facebook: crossPostFacebook, user_approved: true, ...trusted });
       }
       auditGuiOutcome(r);
       if (r.ok) cleanupUploads();
@@ -1216,14 +1240,16 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <div id="accounts"><p class="hint">Loading…</p></div></fieldset>
 <div class="msg" id="defaultMsg" aria-live="polite"></div>
 <hr class="sep">
-<p class="sub">One click: approve your Page and Instagram account on Facebook, and you are connected. No Meta App to create, no token to copy.</p>
-<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Facebook says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a Business or Creator account linked to a Facebook Page you manage. Your token passes through our server only for the few seconds it takes to reach this PC, is never stored there, and is saved only on this PC — never paste it into any chat.</p>
-<div class="row"><button type="button" class="primary" id="oneClickBtn" onclick="doOneClick()">Connect Instagram</button>
+<p class="sub"><b>Connect with Instagram</b> is the main way: no Facebook account needed, just your Instagram Business/Creator account. <b>Connect with Facebook</b> is optional — add it only if you also want Facebook Page cross-posting or Meta scheduling for reels/photos (that needs your Instagram linked to a Facebook Page you manage).</p>
+<p class="hint">Honest note: an Instagram Login connection cannot see whether your Instagram is linked to Facebook, and it cannot post to a Facebook Page — Page posting always needs the Facebook connection. So the Facebook cross-post toggle below stays disabled until a Facebook-connected account is selected.</p>
+<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Meta says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a Business or Creator account; the Facebook route also needs it linked to a Facebook Page you manage. Your token passes through our server only for the few seconds it takes to reach this PC, is never stored there, and is saved only on this PC — never paste it into any chat.</p>
+<div class="row"><button type="button" class="primary" id="igLoginBtn" onclick="doOneClick('instagram')">Connect with Instagram</button>
+<button type="button" id="oneClickBtn" onclick="doOneClick('facebook')">Connect with Facebook (optional, for Page cross-post)</button>
 <button type="button" class="ghost" id="oneClickCancel" onclick="cancelOneClick()" style="display:none">Cancel</button></div>
 <div class="msg" id="oneClickMsg" aria-live="polite"></div>
 <div id="pickupBox" style="display:none;margin-top:10px">
-<label for="pickupCode">Code from the Facebook page</label>
-<p class="hint">After you approve on Facebook, that page shows a code like <b>ABCD-EFGH</b>. Type it here. <b>Never share this code with anyone</b> — nobody from Instagram, Meta or this app will ever ask for it. (If the app already shows connected, you can skip this.)</p>
+<label for="pickupCode">Code from the approval page</label>
+<p class="hint">After you approve, that page shows a code like <b>ABCD-EFGH</b>. Type it here. <b>Never share this code with anyone</b> — nobody from Instagram, Meta or this app will ever ask for it. (If the app already shows connected, you can skip this.)</p>
 <div class="row"><input type="text" id="pickupCode" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" style="flex:1;margin:0">
 <button type="button" class="primary" onclick="submitPickup()">Finish connecting</button></div>
 <div class="msg" id="pickupMsg" aria-live="polite"></div></div>
@@ -1239,7 +1265,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <p class="hint">Do not use Instagram / Insta / Gram / Facebook / FB / Meta in the app name — Meta will reject it.</p>
 <p>Then add two products in the dashboard: <b>Add product → Instagram → Set up</b>, and <b>Add product → Facebook Login → Set up</b>.</p>
 <p>Open <b>Facebook Login → Settings</b>, paste this exact address into <b>Valid OAuth Redirect URIs</b>, and click <b>Save changes</b>:</p>
-<p class="hint">Newer apps may only offer <b>Facebook Login for Business</b> instead. If so, add that, create a configuration under <b>Facebook Login for Business → Configurations</b> (General, user access token, Pages + Instagram accounts assets, the 5 permissions the bridge asks for), and paste the address below into <b>Facebook Login for Business → Settings</b>. Honest note: this newer path is not yet verified end-to-end on a fresh app — if Connect fails there, note what Facebook showed rather than retrying blindly.</p>
+<p class="hint">Newer apps may only offer <b>Facebook Login for Business</b> instead. If so, add that, create a configuration under <b>Facebook Login for Business → Configurations</b> (General, user access token, Pages + Instagram accounts assets, the 6 permissions the bridge asks for), and paste the address below into <b>Facebook Login for Business → Settings</b>. Honest note: this newer path is not yet verified end-to-end on a fresh app — if Connect fails there, note what Facebook showed rather than retrying blindly.</p>
 <div class="row"><label class="hint" for="redirectUri" style="margin:0">Redirect address</label>
 <input type="text" id="redirectUri" readonly value="http://localhost:18787/oauth/callback" style="flex:1;margin:0">
 <button type="button" class="ghost" onclick="copyRedirect()">Copy</button></div>
@@ -1255,7 +1281,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <button type="button" id="connectBtn" onclick="doConnect()">Connect with my app</button>
 <div class="msg" id="connectMsg" aria-live="polite"></div>
 <details id="tokenPasteDetails"><summary class="hint">Advanced: paste a token instead</summary>
-<p class="hint">Only if Connect does not work: generate a token in <a href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noopener">Graph API Explorer</a>, tick all 5 permissions (instagram_basic, instagram_content_publish, instagram_manage_insights, pages_read_engagement, pages_show_list), approve your Page + Instagram account, and paste the token here. If the Facebook tab already showed a token and an Instagram account ID, paste both below.</p>
+<p class="hint">Only if Connect does not work: generate a token in <a href="https://developers.facebook.com/tools/explorer" target="_blank" rel="noopener">Graph API Explorer</a>, tick all 6 permissions (instagram_basic, instagram_content_publish, instagram_manage_insights, pages_read_engagement, pages_show_list, pages_manage_posts), approve your Page + Instagram account, and paste the token here. If the Facebook tab already showed a token and an Instagram account ID, paste both below.</p>
 <label for="token">Access token <span class="hint">(stays hidden)</span></label>
 <input type="password" id="token" autocomplete="off" placeholder="Paste your token">
 <label for="igUserId">Instagram account ID <span class="hint">(optional — paste it if the Facebook tab showed one)</span></label>
@@ -1380,7 +1406,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <button type="button" class="tab" role="tab" id="tab-story" aria-selected="false" aria-controls="panel-story" onclick="setPostTab('story')">Story</button>
 <button type="button" class="tab" role="tab" id="tab-feed" aria-selected="false" aria-controls="panel-feed" onclick="setPostTab('feed')">Feed photo</button>
 </div>
-<label for="postAccount">Account</label><select id="postAccount"></select>
+<label for="postAccount">Account</label><select id="postAccount" onchange="renderCrossToggle()"></select>
 <div id="dropZone" class="dropzone" tabindex="0" role="button" aria-label="Drop a video or image file here">
 <b>Drop a video or image here</b><span class="hint"> — or use the file picker below. Handy when a web AI prepared the caption but the file is on this computer.</span>
 <div class="msg ok" id="dropMsg" aria-live="polite"></div></div>
@@ -1413,6 +1439,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <input type="text" id="hashtags" placeholder="#science #facts">
 </div>
 
+<label style="font-weight:400"><input type="checkbox" id="crossPostFb" disabled> Also post to my Facebook Page</label>
+<p class="hint" id="crossPostHint">Optional, off by default.</p>
 <label for="publishAt">Schedule for later <span class="hint">(optional — leave empty to publish now)</span></label>
 <div class="row"><input type="datetime-local" id="publishAt" style="flex:1;margin:0" onchange="renderPostButton()">
 <button type="button" class="ghost" onclick="document.getElementById('publishAt').value='';renderPostButton()">Clear</button></div>
@@ -1510,11 +1538,12 @@ if(j.oauthRedirectUri)document.getElementById('redirectUri').value=j.oauthRedire
 const acc=j.accounts||[];
 document.getElementById('accounts').innerHTML=acc.length?acc.map(a=>
 '<div class="account-row"><label><input type="radio" name="defaultAccount" value="'+esc(a.id)+'"'+(a.is_default?' checked':'')+
-' onchange="setDefaultAccount(this.value)"> <span><b>@'+esc(a.username)+'</b>'+(a.is_default?' <span class="pill">default</span>':'')+
+' onchange="setDefaultAccount(this.value)"> <span><b>@'+esc(a.username)+'</b>'+(a.is_default?' <span class="pill">default</span>':'')+' <span class="hint">via '+(a.connection_route==='instagram'?'Instagram Login':'Facebook'+(a.facebook_page?' · Page: '+esc(a.facebook_page):''))+'</span>'+
 (a.token_expires_in_days===null?'':a.token_expires_soon?' <span class="pill warn">'+(a.token_expires_in_days<0?'Instagram connection expired — posting will fail until you reconnect':'Instagram connection expires in '+a.token_expires_in_days+' day(s) — reconnect now so posting does not stop')+'</span>':' <span class="hint">token valid for ~'+a.token_expires_in_days+' more days</span>')+
 '</span></label>'+(a.token_expires_soon?'<button type="button" onclick="reconnectIg()">Reconnect Instagram</button>':'')+'</div>').join('')
 :'<p class="hint">No Instagram account is connected yet. Click Connect Instagram below.</p>';
-document.getElementById('postAccount').innerHTML=acc.map(a=>'<option value="'+esc(a.id)+'">@'+esc(a.username)+(a.is_default?' (default)':'')+'</option>').join('');
+document.getElementById('postAccount').innerHTML=acc.map(a=>'<option value="'+esc(a.id)+'">@'+esc(a.username)+' ('+(a.connection_route==='instagram'?'Instagram':'Facebook')+')'+(a.is_default?' (default)':'')+'</option>').join('');
+const defAcc=acc.find(a=>a.is_default)||acc[0];if(defAcc)document.getElementById('postAccount').value=defAcc.id;renderCrossToggle();
 renderPower(j);
 renderApproval(j);
 loadTransfer();
@@ -1529,18 +1558,19 @@ document.getElementById('ffprobeHelp').textContent=ff;}
 function doneStep(n){document.getElementById('step'+n).classList.add('done');}
 let oneClickTimer=null;
 function oneClickReset(){clearInterval(oneClickTimer);document.getElementById('pickupBox').style.display='none';
-document.getElementById('oneClickBtn').disabled=false;
+document.getElementById('oneClickBtn').disabled=false;const igB=document.getElementById('igLoginBtn');if(igB)igB.disabled=false;
 document.getElementById('oneClickCancel').style.display='none';}
-async function doOneClick(){const msg=document.getElementById('oneClickMsg');const btn=document.getElementById('oneClickBtn');
+async function doOneClick(route){const msg=document.getElementById('oneClickMsg');const btn=document.getElementById('oneClickBtn');
+const igBtn=document.getElementById('igLoginBtn');const where=route==='instagram'?'Instagram':'Facebook';
 const tab=window.open('','_blank');
-btn.disabled=true;msg.className='msg';msg.textContent='Starting… opening Facebook.';
-const{j}=await api('/api/connect/start',{});
+btn.disabled=true;if(igBtn)igBtn.disabled=true;msg.className='msg';msg.textContent='Starting… opening '+where+'.';
+const{j}=await api('/api/connect/start',{route:route||'facebook'});
 if(!j.ok){if(tab)tab.close();oneClickReset();msg.className='msg err';msg.textContent='Could not start: '+(j.error||'unknown error');return;}
 if(tab)tab.location=j.authUrl;
 document.getElementById('oneClickCancel').style.display='';document.getElementById('pickupBox').style.display='';
-msg.innerHTML='Waiting for your approval on Facebook… approve your Page and Instagram account in the new tab. '+
+msg.innerHTML='Waiting for your approval on '+where+'… approve in the new tab. '+
 'The first load can take up to a minute — please keep this dashboard open.'+
-(tab?'':' <a href="'+esc(j.authUrl)+'" target="_blank" rel="noopener">Open the Facebook approval page</a>');
+(tab?'':' <a href="'+esc(j.authUrl)+'" target="_blank" rel="noopener">Open the approval page</a>');
 clearInterval(oneClickTimer);
 oneClickTimer=setInterval(async()=>{const s=await api('/api/connect/status');
 if(s.j.state==='waiting'||s.j.state==='starting')return;
@@ -1556,7 +1586,7 @@ const el=document.getElementById('token');if(el){el.scrollIntoView({behavior:'sm
 function cancelledMsg(){return 'Cancelled — nothing was saved. You can close the Facebook tab. '+
 'Already have a token from the Facebook tab? <button type="button" class="ghost" onclick="showTokenPaste()">Paste a token instead</button>';}
 async function submitPickup(){const code=document.getElementById('pickupCode').value.trim();
-const m=document.getElementById('pickupMsg');if(!code){m.className='msg err';m.textContent='Type the code shown on the Facebook page.';return;}
+const m=document.getElementById('pickupMsg');if(!code){m.className='msg err';m.textContent='Type the code shown on the approval page.';return;}
 const{j}=await api('/api/connect/code',{code});
 if(j.ok){m.className='msg';m.textContent='Code sent — finishing the connection…';}
 else{m.className='msg err';m.textContent=j.error||'That code could not be used.';}}
@@ -1657,6 +1687,12 @@ const posts=j.data||j.posts||[];
 box.innerHTML=posts.length?posts.map(p=>'<div class="post"><b>'+esc(p.media_type||'POST')+'</b> '+esc((p.caption||'').slice(0,90))+
 (p.permalink?' <a href="'+esc(p.permalink)+'" target="_blank" rel="noopener">open</a>':'')+'</div>').join('')
 :'<p class="ok">Your connection works (no posts to show yet).</p>';}
+function renderCrossToggle(){const cb=document.getElementById('crossPostFb');const hint=document.getElementById('crossPostHint');if(!cb||!hint)return;
+const acc=((state&&state.accounts)||[]).find(a=>a.id===document.getElementById('postAccount').value);
+if(acc&&acc.connection_route!=='instagram'){cb.disabled=false;
+hint.textContent='Optional, off by default. This account is Facebook-connected'+(acc.facebook_page?' (Page: '+acc.facebook_page+')':'')+', so cross-posting can work. Needs the pages_manage_posts permission — if Facebook refuses, the Instagram post still goes out and the result explains why.';}
+else{cb.disabled=true;cb.checked=false;
+hint.textContent='Disabled: the selected account connected with Instagram Login, which cannot post to a Facebook Page (and cannot even see whether Instagram is linked to Facebook). To cross-post, also use “Connect with Facebook (optional)” above and select that Facebook-connected account here.';}}
 function askPost(){const f=postFileInput().files[0];
 if(!f){alert('Please choose a file first.');return;}
 const acc=document.getElementById('postAccount');
@@ -1666,7 +1702,8 @@ document.getElementById('confirmTitle').textContent=when?('Schedule this '+label
 document.getElementById('confirmYes').textContent=when?'Yes, schedule':'Yes, publish';
 document.getElementById('confirmText').textContent=label+': '+f.name+' → @'+(acc.options[acc.selectedIndex]?.text||'')+
 (when?' · Scheduled for '+new Date(when).toLocaleString():'')+
-(postTab==='story'?'':' · Caption: '+(document.getElementById('caption').value||'(empty)'));
+(postTab==='story'?'':' · Caption: '+(document.getElementById('caption').value||'(empty)'))+
+(document.getElementById('crossPostFb').checked?' · Also post to Facebook Page: YES':' · Also post to Facebook Page: no');
 document.getElementById('confirmDlg').showModal();}
 async function upload(file){const r=await fetch('/api/upload?name='+encodeURIComponent(file.name),
 {method:'POST',headers:{'X-Gui-Token':T},body:file});const j=await r.json();
@@ -1682,13 +1719,15 @@ const endpoint=postTab==='reel'?'/api/post-reel':postTab==='story'?'/api/post-st
 const{j}=await api(endpoint,{confirm:true,uploadId,coverUploadId,
 caption:document.getElementById('caption').value,hashtags:document.getElementById('hashtags').value,
 account:document.getElementById('postAccount').value||undefined,
+cross_post_facebook:document.getElementById('crossPostFb').checked,
 publish_at:when?new Date(when).toISOString():undefined,
 media_kind:postTab==='story'?(/\.(mp4|mov)$/i.test(file.name)?'video':'image'):undefined});
 msg.className='msg '+(j.ok?'ok':'err');
-const warns=[j.cover_warning,j.caption_ignored_warning,...(j.warnings||[])].filter(Boolean);
+const warns=[j.cover_warning,j.caption_ignored_warning,j.facebook_cross_post_warning,...(j.warnings||[])].filter(Boolean);
+const fbNote=j.facebook_cross_post?(j.facebook_cross_post.ok?' Also posted to Facebook Page'+(j.facebook_cross_post.facebook_page?' ('+j.facebook_cross_post.facebook_page+')':'')+'.':' Facebook cross-post did not go out.') :'';
 if(j.ok&&j.mechanism==='local_queue')msg.textContent='Story scheduled for '+new Date(j.publish_at).toLocaleString()+'. '+j.note+(warns.length?' Note: '+warns.join(' '):'');
 else if(j.ok&&j.scheduled)msg.textContent='Scheduled for '+new Date(j.publish_at).toLocaleString()+'. '+j.note+(warns.length?' Note: '+warns.join(' '):'');
-else if(j.ok)msg.textContent='Published! Check it in the Instagram app.'+(warns.length?' Note: '+warns.join(' '):'');
+else if(j.ok)msg.textContent='Published! Check it in the Instagram app.'+fbNote+(warns.length?' Note: '+warns.join(' '):'');
 else msg.textContent=(j.error||'Publishing failed')+((j.details&&j.details.errors&&j.details.errors.length)?' '+j.details.errors.join(' '):'');
 loadScheduledStories();
 }catch(e){msg.className='msg err';msg.textContent=e.message;}}

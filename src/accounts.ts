@@ -52,6 +52,11 @@ export interface Account {
   username: string;
   ig_user_id: string;
   ig_access_token: string;
+  /** How this account connected: Facebook Login (Page-linked) or Instagram Login (no Facebook needed). Legacy entries = facebook. */
+  route?: "facebook" | "instagram";
+  /** Linked Facebook Page (facebook route only) — used for optional cross-posting. */
+  page_id?: string | null;
+  page_name?: string | null;
   /** Epoch ms when the long-lived token expires (from Meta's expires_in). Null/unknown for legacy .env accounts. */
   token_expires_at?: number | null;
 }
@@ -65,6 +70,10 @@ export interface PublicAccount {
   token_expires_in_days: number | null;
   /** True when the expiry is known and within 7 days (or already past) — time to reconnect. */
   token_expires_soon: boolean;
+  /** "facebook" (Page-linked) or "instagram" (Instagram Login, no Facebook). */
+  connection_route: "facebook" | "instagram";
+  /** Linked Facebook Page name for cross-posting, when known. */
+  facebook_page: string | null;
 }
 
 /** Days remaining until a token expires, from the stored absolute expiry. */
@@ -273,6 +282,9 @@ export function getAccounts(): Account[] {
         username: typeof a.username === "string" && a.username.trim() ? a.username.trim() : a.id.trim(),
         ig_user_id: a.ig_user_id.trim(),
         ig_access_token: token,
+        route: a.route === "instagram" ? "instagram" : "facebook",
+        page_id: typeof a.page_id === "string" && a.page_id ? a.page_id : null,
+        page_name: typeof a.page_name === "string" && a.page_name ? a.page_name : null,
         token_expires_at:
           typeof a.token_expires_at === "number" && Number.isFinite(a.token_expires_at) ? Math.floor(a.token_expires_at) : null,
       });
@@ -303,7 +315,8 @@ export function listAccountsPublic(): PublicAccount[] {
   const def = getDefaultAccountId();
   return getAccounts().map((a) => {
     const exp = tokenExpiryInfo(a);
-    return { id: a.id, username: a.username, is_default: a.id === def, token_expires_in_days: exp.days, token_expires_soon: exp.soon };
+    return { id: a.id, username: a.username, is_default: a.id === def, token_expires_in_days: exp.days, token_expires_soon: exp.soon,
+      connection_route: a.route === "instagram" ? "instagram" : "facebook", facebook_page: a.page_name ?? null };
   });
 }
 

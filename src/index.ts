@@ -95,7 +95,8 @@ Usage:
   node dist/index.js --dry-run        force dry-run (no real Instagram call)
   node dist/index.js --list-tools     print the tools and exit
   node dist/index.js --setup          guided setup with your OWN Meta App (~10-15 min, alternative)
-  node dist/index.js --connect        one-click Connect Instagram (team/testers now, public after Meta App Review)
+  node dist/index.js --connect        one-click connect via Instagram Login (main route, no Facebook needed)
+  node dist/index.js --connect --facebook  connect via Facebook instead (optional; enables Page cross-post + Meta scheduling)
   node dist/index.js --wake           tiny wake listener for auto-start / remote AI
   node dist/index.js --gui            open the dashboard in your browser (also on double-click)
   node dist/index.js --desktop        dashboard for the desktop shell (no idle shutdown, relay survives GUI close)
@@ -171,6 +172,7 @@ if (args.includes("--uninstall-cleanup")) {
 
 if (args.includes("--connect")) {
   const connectServer = startConnect({
+    route: args.includes("--facebook") ? "facebook" : "instagram",
     backend: argValue("--backend"),
     port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined,
     envPath: argValue("--env"),
@@ -180,7 +182,7 @@ if (args.includes("--connect")) {
   }) as ReturnType<typeof startConnect> & { submitPickupCode?: (code: string) => boolean };
   if (process.stdin.isTTY) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
-    rl.question("After approving on Facebook, type the code shown on that page here (never share it): ", (code) => {
+    rl.question("After approving, type the code shown on that page here (never share it): ", (code) => {
       connectServer.submitPickupCode?.(code);
       rl.close();
     });

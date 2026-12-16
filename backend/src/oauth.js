@@ -36,6 +36,18 @@ export const OAUTH_SCOPES = [
   "instagram_manage_insights",
   "pages_read_engagement",
   "pages_show_list",
+  // Optional Facebook Page cross-posting. The Facebook Login for
+  // Business configuration in the Meta dashboard must ALSO list this
+  // permission (config_id carries the permissions, not this list),
+  // and already-connected users must reconnect to grant it.
+  "pages_manage_posts",
+];
+
+/** Instagram Login scopes (no Facebook account/Page needed). */
+export const IG_LOGIN_SCOPES = [
+  "instagram_business_basic",
+  "instagram_business_content_publish",
+  "instagram_business_manage_insights",
 ];
 
 /** The redirect URI Meta must have registered for this app (exact match). */
@@ -245,6 +257,7 @@ export async function runOAuthExchange(deps, code) {
   const long = await exchangeForLongLivedToken({ ...deps, shortToken: short.accessToken });
   const ig = await resolveInstagramAccount({ ...deps, longToken: long.accessToken });
   return {
+    route: "facebook",
     igUserId: ig.igUserId,
     igUsername: ig.igUsername,
     pageId: ig.pageId,
@@ -259,7 +272,7 @@ export async function runOAuthExchange(deps, code) {
 
 const BRAND_HEADER = `<header style="border-bottom:1px solid #e5e5e5;padding-bottom:12px;margin-bottom:20px">
 <p style="margin:0;font-weight:700;font-size:18px">Instagram Posting MCP Bridge</p>
-<p style="margin:4px 0 0;color:#555;font-size:14px">Official connection page for the desktop app. This page never asks for your password — Facebook handled the sign-in. Project: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge">github.com/pratapsinghabhishek/instagram-mcp-bridge</a></p>
+<p style="margin:4px 0 0;color:#555;font-size:14px">Official connection page for the desktop app. This page never asks for your password — Meta handled the sign-in. Project: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge">github.com/pratapsinghabhishek/instagram-mcp-bridge</a></p>
 </header>`;
 
 /**
@@ -312,7 +325,7 @@ window.__OAUTH_RESULT__ = ${safePayload};
     // with Access-Control-Allow-Private-Network: true.
     headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
     targetAddressSpace: 'loopback',
-    body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn, expiresAt: result.expiresAt ?? null })
+    body: JSON.stringify({ deliveryToken: result.deliveryToken, route: result.route || 'facebook', pageId: result.pageId || null, pageName: result.pageName || null, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn, expiresAt: result.expiresAt ?? null })
   }).then(function (r) {
     if (!r.ok) throw new Error('installer answered ' + r.status);
     // Fast path delivered: delete the server-memory copy now (with the
@@ -395,4 +408,78 @@ ${BRAND_HEADER}<h1 class="err">${escapeHtmlText(title)}</h1>
 })();
 </script>
 </body></html>`;
+}
+
+// ---------------------------------------------------------------------------
+// Instagram API with Instagram Login (no Facebook account/Page needed).
+// Separate Instagram App ID + Secret from the Meta dashboard (Instagram
+// product -> API setup with Instagram login). NOTE (Dec 2026): Meta made
+// this legacy for new apps and pushes Unified Login; existing/eligible
+// apps keep working. One app can use Facebook Login OR Instagram Login,
+// not both — so this route needs its own app credentials in env
+// (META_IG_APP_ID / META_IG_APP_SECRET). Redirect URI must be HTTPS and
+// registered exactly: <BACKEND_PUBLIC_URL>/oauth/instagram-login/callback
+// Limits vs Facebook route: no resumable upload (public video_url only,
+// bridge temp-upload covers local files), no published_at scheduling,
+// no Facebook cross-post.
+// ---------------------------------------------------------------------------
+export function igLoginRedirectUri(publicUrl) {
+  return `${String(publicUrl).replace(/\/$/, "")}/oauth/instagram-login/callback`;
+}
+
+export function buildIgLoginAuthUrl({ igAppId, redirectUri: redirect, state }) {
+  const u = new URL("https://www.instagram.com/oauth/authorize");
+  u.searchParams.set("client_id", igAppId);
+  u.searchParams.set("redirect_uri", redirect);
+  u.searchParams.set("response_type", "code");
+  u.searchParams.set("scope", IG_LOGIN_SCOPES.join(","));
+  u.searchParams.set("state", state);
+  u.searchParams.set("enable_fb_login", "false");
+  return u.toString();
+}
+
+export async function runIgLoginExchange({ fetchFn, igAppId, igAppSecret, redirectUri: redirect, apiVersion = "v21.0",
+  igApiBase = "https://api.instagram.com", igGraphBase = "https://graph.instagram.com" }, code) {
+  // Code -> short-lived token (1h). Meta documents a data:[{...}] wrapper;
+  // production also sees the flat shape — parse both.
+  const form = new URLSearchParams({
+    client_id: igAppId, client_secret: igAppSecret,
+    grant_type: "authorization_code", redirect_uri: redirect, code: String(code).replace(/#_$/, ""),
+  });
+  const res = await fetchFn(`${igApiBase}/oauth/access_token`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form,
+  });
+  const json = await res.json().catch(() => ({}));
+  const first = Array.isArray(json.data) ? json.data[0] ?? {} : json;
+  if (!res.ok || !first.access_token) {
+    throw new Error(`Instagram login token exchange failed (${res.status}): ${scrub(first.error_message ?? json.error_message ?? "no access token returned")}`);
+  }
+  // Short -> long-lived (60 days).
+  const u = new URL(`${igGraphBase}/access_token`);
+  u.searchParams.set("grant_type", "ig_exchange_token");
+  u.searchParams.set("client_secret", igAppSecret);
+  u.searchParams.set("access_token", first.access_token);
+  const res2 = await fetchFn(u.toString(), { method: "GET" });
+  const long = await res2.json().catch(() => ({}));
+  if (!res2.ok || !long.access_token) {
+    throw new Error(`Instagram long-lived token exchange failed (${res2.status}): ${scrub(long.error?.message ?? "no access token returned")}`);
+  }
+  // Profile: user_id is the id used in later graph.instagram.com calls.
+  const pu = new URL(`${igGraphBase}/${apiVersion}/me`);
+  pu.searchParams.set("fields", "user_id,username,account_type");
+  pu.searchParams.set("access_token", long.access_token);
+  const res3 = await fetchFn(pu.toString(), { method: "GET" });
+  const profile = await res3.json().catch(() => ({}));
+  const igUserId = String(profile.user_id ?? first.user_id ?? "");
+  if (!igUserId) throw new Error("Instagram did not return the account id for this login.");
+  return {
+    route: "instagram",
+    igUserId,
+    igUsername: profile.username ?? null,
+    pageId: null,
+    pageName: null,
+    accessToken: long.access_token,
+    expiresIn: long.expires_in ?? null,
+    expiresAt: long.expires_in ? Date.now() + long.expires_in * 1000 : null,
+  };
 }

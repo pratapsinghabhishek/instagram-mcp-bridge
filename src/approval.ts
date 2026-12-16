@@ -167,6 +167,8 @@ export interface DraftSummary {
   cover?: string;
   comments_enabled?: boolean;
   publish_at?: string;
+  /** Also publish to the linked Facebook Page. Bound into the approval. */
+  cross_post_facebook?: boolean;
 }
 
 const KIND_LABELS: Record<DraftSummary["kind"], string> = {
@@ -192,6 +194,7 @@ export function buildDraftCard(summary: DraftSummary): string {
     lines.push(`Hashtags: ${tags.length ? tags.join(" ") : "(none)"}`);
   }
   if (summary.publish_at) lines.push(`Publish at: ${summary.publish_at}`);
+  lines.push(`Also post to Facebook Page: ${summary.cross_post_facebook ? "YES" : "no"}`);
   if (summary.comments_enabled !== undefined) {
     lines.push(`Comments: ${summary.comments_enabled ? "on" : "off"}`);
   }
@@ -646,6 +649,7 @@ function summariesMatch(a: DraftSummary, b: DraftSummary): boolean {
     normTags(a.hashtags) === normTags(b.hashtags) &&
     (a.publish_at ?? "") === (b.publish_at ?? "") &&
     (a.comments_enabled ?? true) === (b.comments_enabled ?? true) &&
+    Boolean(a.cross_post_facebook) === Boolean(b.cross_post_facebook) &&
     (a.media_kind ?? "") === (b.media_kind ?? "")
   );
 }

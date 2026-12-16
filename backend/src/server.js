@@ -49,7 +49,7 @@ import {
   purgeExpired,
 } from "./dbAdapter.js";
 import { randomToken, hashToken, hashEquals, scrub, isLoopbackUrl, securityHeaders, RateLimiter } from "./security.js";
-import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES } from "./oauth.js";
+import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES, buildIgLoginAuthUrl, igLoginRedirectUri, runIgLoginExchange } from "./oauth.js";
 import { PendingResults, makePickupCode, normalizePickupCode } from "./pending-results.js";
 import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, refreshUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
 import { createStorageFromEnv } from "./storage.js";
@@ -57,7 +57,7 @@ import { createRelayHandler } from "./relay.js";
 
 // Keep in sync with backend/package.json and the bridge version
 // (src/version.ts) — CI asserts every version in the repo matches.
-export const VERSION = "1.1.9";
+export const VERSION = "1.2.0";
 
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)
@@ -89,6 +89,11 @@ export const config = {
   // the dialog uses config_id (asset selection, no scope); when unset we
   // fall back to the classic scope dialog and warn on every start.
   metaConfigId: process.env.META_CONFIG_ID || "",
+  // Instagram Login route (no Facebook needed): SEPARATE Instagram App
+  // ID/Secret from the Meta dashboard. Unset = route answers 503 with
+  // setup steps; the Facebook route is unaffected.
+  metaIgAppId: process.env.META_IG_APP_ID || "",
+  metaIgAppSecret: process.env.META_IG_APP_SECRET || "",
   apiVersion: process.env.META_API_VERSION || "v21.0",
   graphBase: process.env.META_GRAPH_BASE || "https://graph.facebook.com",
   oauthBase: process.env.META_OAUTH_BASE || "https://www.facebook.com",
@@ -242,7 +247,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       // --- Public index / health -------------------------------------------
       if (method === "GET" && path === "/health") {
         if (rateLimited(req, res, "general")) return;
-        return sendJson(res, 200, { status: "ok", version: VERSION, storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite" });
+        return sendJson(res, 200, { status: "ok", version: VERSION, storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite", instagram_login_configured: Boolean(config.metaIgAppId && config.metaIgAppSecret) });
       }
       if (method === "GET" && path === "/") {
         if (rateLimited(req, res, "general")) return;
@@ -254,6 +259,8 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             "GET /health",
             "GET /oauth/instagram/start?return_to=http://127.0.0.1:8791/oauth-result",
             "GET /oauth/instagram/callback",
+            "GET /oauth/instagram-login/start?return_to=http://127.0.0.1:8791/oauth-result",
+            "GET /oauth/instagram-login/callback",
             "POST /oauth/instagram/result",
             "POST /media/ticket",
             "POST /media/ticket/refresh",
@@ -270,9 +277,16 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       }
 
       // --- OAuth: start -----------------------------------------------------
-      if (method === "GET" && path === "/oauth/instagram/start") {
+      if (method === "GET" && (path === "/oauth/instagram/start" || path === "/oauth/instagram-login/start")) {
         if (rateLimited(req, res, "oauthStart")) return;
-        if (!config.metaAppId || !config.metaAppSecret) {
+        const igLogin = path.startsWith("/oauth/instagram-login/");
+        if (igLogin && (!config.metaIgAppId || !config.metaIgAppSecret)) {
+          return sendJson(res, 503, {
+            error: "instagram_login_not_configured",
+            message: "Instagram Login is not set up on this backend yet (META_IG_APP_ID / META_IG_APP_SECRET unset). It needs a separate Meta app with the Instagram product (API setup with Instagram login), its Instagram App ID + Secret in the backend env, and the redirect URI " + igLoginRedirectUri(config.publicUrl) + " registered exactly. Use the Facebook connection meanwhile.",
+          });
+        }
+        if (!igLogin && (!config.metaAppId || !config.metaAppSecret)) {
           return sendJson(res, 503, {
             error: "oauth_not_configured",
             message: "META_APP_ID / META_APP_SECRET are not set on this backend. Create a Meta App first (see backend/README.md 'Meta App settings'), then set the env vars and restart.",
@@ -302,24 +316,27 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         // splits it out and verifies it against the stored hash. Meta sees
         // a random bearer for a loopback POST, never an Instagram token.
         const metaState = `${state}.${deliveryToken}`;
-        if (!config.metaConfigId) {
+        if (!igLogin && !config.metaConfigId) {
           logger("WARN", "META_CONFIG_ID is not set — using the legacy scope dialog (no business-asset selection; portfolio-administered Pages can be missed). Create a Facebook Login for Business configuration and set META_CONFIG_ID. See backend/README.md 'Meta App settings'.");
         }
-        const authUrl = buildAuthUrl({
-          oauthBase: config.oauthBase,
-          appId: config.metaAppId,
-          apiVersion: config.apiVersion,
-          redirectUri: redirectUri(config.publicUrl, config.apiVersion),
-          state: metaState,
-          configId: config.metaConfigId || undefined,
-        });
+        const authUrl = igLogin
+          ? buildIgLoginAuthUrl({ igAppId: config.metaIgAppId, redirectUri: igLoginRedirectUri(config.publicUrl), state: metaState })
+          : buildAuthUrl({
+              oauthBase: config.oauthBase,
+              appId: config.metaAppId,
+              apiVersion: config.apiVersion,
+              redirectUri: redirectUri(config.publicUrl, config.apiVersion),
+              state: metaState,
+              configId: config.metaConfigId || undefined,
+            });
         logger("INFO", "oauth start", { state: state.slice(0, 8) });
         res.writeHead(302, { ...securityHeaders(), Location: authUrl });
         return res.end();
       }
 
       // --- OAuth: callback from Meta ----------------------------------------
-      if (method === "GET" && path === "/oauth/instagram/callback") {
+      if (method === "GET" && (path === "/oauth/instagram/callback" || path === "/oauth/instagram-login/callback")) {
+        const igLogin = path.startsWith("/oauth/instagram-login/");
         if (rateLimited(req, res, "oauthCallback")) return;
         const code = u.searchParams.get("code");
         const metaState = u.searchParams.get("state") || "";
@@ -329,7 +346,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
           return sendCallbackError(req, res, 400, {
             code: "missing_code_or_state",
             title: "Instagram connection did not finish",
-            message: "Facebook did not return a complete approval. Start again from the bridge dashboard — never reuse a callback link.",
+            message: "Meta did not return a complete approval. Start again from the bridge dashboard — never reuse a callback link.",
           });
         }
         const row = await consumeOAuthState(db, state);
@@ -358,25 +375,31 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
           return sendCallbackError(req, res, 400, {
             code: "oauth_cancelled",
             title: "Instagram connection cancelled",
-            message: `Facebook said: ${detail}. If you cancelled by mistake, just try again and approve your Page and Instagram account.`,
+            message: `Meta said: ${detail}. If you cancelled by mistake, just try again and approve the connection.`,
             returnTo: row.return_to,
             deliveryToken,
           });
         }
         let result;
         try {
-          result = await runOAuthExchange(
-            {
-              fetchFn,
-              graphBase: config.graphBase,
-              apiVersion: config.apiVersion,
-              appId: config.metaAppId,
-              appSecret: config.metaAppSecret,
-              redirectUri: redirectUri(config.publicUrl, config.apiVersion),
-              logger,
-            },
-            code,
-          );
+          result = igLogin
+            ? await runIgLoginExchange(
+                { fetchFn, igAppId: config.metaIgAppId, igAppSecret: config.metaIgAppSecret,
+                  redirectUri: igLoginRedirectUri(config.publicUrl), apiVersion: config.apiVersion },
+                code,
+              )
+            : await runOAuthExchange(
+                {
+                  fetchFn,
+                  graphBase: config.graphBase,
+                  apiVersion: config.apiVersion,
+                  appId: config.metaAppId,
+                  appSecret: config.metaAppSecret,
+                  redirectUri: redirectUri(config.publicUrl, config.apiVersion),
+                  logger,
+                },
+                code,
+              );
         } catch (err) {
           logger("ERROR", "oauth exchange failed", { message: err.message });
           return sendCallbackError(req, res, 502, {
@@ -395,6 +418,9 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         pendingResults.put(deliveryToken, {
           status: "ready",
           result: {
+            route: result.route || "facebook",
+            pageId: result.pageId ?? null,
+            pageName: result.pageName ?? null,
             igUserId: result.igUserId,
             igUsername: result.igUsername,
             accessToken: result.accessToken,

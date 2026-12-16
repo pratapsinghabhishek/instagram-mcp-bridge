@@ -62,6 +62,7 @@ import {
   accountInsights,
   mediaInsights,
   updateMedia,
+  crossPostToFacebookPage,
   dryRunNote,
   fakeId,
 } from "./instagram.js";
@@ -207,6 +208,31 @@ function accountOrError(ref: string | undefined): { account?: Account; error?: s
   return { account: r.account };
 }
 
+const CROSS_POST_DESC =
+  "Also publish this to the linked Facebook Page. Default false. ALWAYS ask the user first whether they also want it on Facebook — never assume. " +
+  "Only set true after the user says yes. Requires the Facebook connection route and the pages_manage_posts permission; if that fails, the Instagram post still succeeds and the result explains why.";
+const CROSS_ASK_NOTE =
+  "Before posting, ask the user whether they also want this on their Facebook Page (cross_post_facebook) — never assume either way.";
+
+function crossRouteError(account: Account, cross?: boolean): string | null {
+  if (cross && account.route === "instagram") {
+    return "cross_post_facebook cannot work for this account: it connected with Instagram Login, so no Facebook Page is linked. " +
+      "Nothing was posted. Either post to Instagram only (cross_post_facebook=false), or connect the Facebook route in the bridge app first.";
+  }
+  return null;
+}
+
+/** Merge an optional Facebook cross-post into a successful Instagram result. */
+async function withCrossPost(
+  result: Record<string, unknown>, account: Account, cross: boolean | undefined,
+  args: { kind: "video" | "photo" | "story"; media_kind?: "image" | "video"; file: string; caption: string; publishAt?: string },
+): Promise<Record<string, unknown>> {
+  if (!cross || result.ok !== true) return result;
+  const fb = await crossPostToFacebookPage(account, args);
+  return { ...result, facebook_cross_post: fb,
+    ...(fb.ok ? {} : { facebook_cross_post_warning: `Instagram succeeded, but the Facebook cross-post failed: ${fb.error}` }) };
+}
+
 async function publishFlow(args: {
   account: Account;
   containerParams: Record<string, string | number | boolean | undefined>;
@@ -261,6 +287,7 @@ export interface PostCallContext {
 export interface PostReelArgs extends PostCallContext {
   file: string; caption?: string; hashtags?: string[];
   cover?: string; comments_enabled?: boolean; account?: string;
+  cross_post_facebook?: boolean;
   user_approved?: boolean;
 }
 export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string, unknown>> {
@@ -268,6 +295,8 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
   const args = { caption: "", hashtags: [] as string[], comments_enabled: true, ...argsIn };
   const acct = accountOrError(args.account);
   if (!acct.account) return { ok: false, error: acct.error };
+  const crossErr = crossRouteError(acct.account, args.cross_post_facebook);
+  if (crossErr) return { ok: false, error: crossErr };
   const checks = [checkVideo(args.file), checkCaption(args.caption, args.hashtags)];
   if (args.cover) checks.push(checkImage(args.cover));
   const v = mergeResults(...checks);
@@ -281,6 +310,7 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
       kind: "reel", account_id: acct.account.id, account_username: acct.account.username,
       file: args.file, media_kind: "video", caption: args.caption, hashtags: args.hashtags,
       ...(args.cover ? { cover: args.cover } : {}), comments_enabled: args.comments_enabled,
+      cross_post_facebook: Boolean(args.cross_post_facebook),
     },
   });
   if (gate) return { ...gate };
@@ -302,9 +332,10 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
   let videoUpload: TempUpload | undefined;
   const unwrap = (r: { content: { text: string }[] }) => JSON.parse(r.content[0].text) as Record<string, unknown>;
   try {
-    if (canCallLiveFor(acct.account) && isLocalOnlyFile(args.file)) {
+    if (canCallLiveFor(acct.account) && acct.account.route !== "instagram" && isLocalOnlyFile(args.file)) {
       try {
-        return unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: baseParams, resumableFile: args.file, extra }));
+        return await withCrossPost(unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: baseParams, resumableFile: args.file, extra })),
+          acct.account, args.cross_post_facebook, { kind: "video", file: args.file, caption: fullCaption(args.caption, args.hashtags) });
       } catch (e) {
         if (!(e instanceof ResumableUploadError) || !tempUploadAvailable()) throw e;
       }
@@ -312,7 +343,8 @@ export async function postReelCore(argsIn: PostReelArgs): Promise<Record<string,
     const video = await mediaUrlOrError(args.file, "Video", acct.account);
     if (video.error) return { ok: false, error: video.error, details: v };
     videoUpload = video.upload;
-    return unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: { ...baseParams, video_url: video.url }, extra }));
+    return await withCrossPost(unwrap(await publishFlow({ account: acct.account, kind: "post_reel", containerParams: { ...baseParams, video_url: video.url }, extra })),
+      acct.account, args.cross_post_facebook, { kind: "video", file: args.file, caption: fullCaption(args.caption, args.hashtags) });
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), details: v };
   } finally {
@@ -326,13 +358,15 @@ const unwrapPayload = (r: { content: { text: string }[] }): Record<string, unkno
 
 export interface PostFeedImageArgs extends PostCallContext {
   file: string; caption?: string; hashtags?: string[];
-  account?: string; user_approved?: boolean;
+  account?: string; cross_post_facebook?: boolean; user_approved?: boolean;
 }
 export async function postFeedImageCore(argsIn: PostFeedImageArgs): Promise<Record<string, unknown>> {
   if (!isBridgeEnabled()) return { ok: false, error: BRIDGE_OFF_ERROR, bridge_enabled: false };
   const args = { caption: "", hashtags: [] as string[], ...argsIn };
   const acct = accountOrError(args.account);
   if (!acct.account) return { ok: false, error: acct.error };
+  const crossErr = crossRouteError(acct.account, args.cross_post_facebook);
+  if (crossErr) return { ok: false, error: crossErr };
   const v = mergeResults(checkImage(args.file), checkCaption(args.caption, args.hashtags));
   if (!v.ok) return { ok: false, error: "Validation failed — no Instagram call was made.", details: v };
   const gate = approvalGate({
@@ -343,18 +377,20 @@ export async function postFeedImageCore(argsIn: PostFeedImageArgs): Promise<Reco
     summary: {
       kind: "feed_image", account_id: acct.account.id, account_username: acct.account.username,
       file: args.file, media_kind: "image", caption: args.caption, hashtags: args.hashtags,
+      cross_post_facebook: Boolean(args.cross_post_facebook),
     },
   });
   if (gate) return { ...gate };
   const img = await mediaUrlOrError(args.file, "Image", acct.account);
   if (img.error) return { ok: false, error: img.error, details: v };
   try {
-    return unwrapPayload(await publishFlow({
+    return await withCrossPost(unwrapPayload(await publishFlow({
       account: acct.account,
       kind: "post_feed_image",
       containerParams: { image_url: img.url, caption: fullCaption(args.caption, args.hashtags) || undefined },
       extra: v.warnings.length ? { warnings: v.warnings } : {},
-    }));
+    })), acct.account, args.cross_post_facebook,
+      { kind: "photo", file: args.file, caption: fullCaption(args.caption, args.hashtags) });
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), details: v };
   } finally {
@@ -364,7 +400,7 @@ export async function postFeedImageCore(argsIn: PostFeedImageArgs): Promise<Reco
 
 export interface PostStoryArgs extends PostCallContext {
   file: string; media_kind?: "image" | "video"; caption?: string;
-  account?: string; user_approved?: boolean;
+  account?: string; cross_post_facebook?: boolean; user_approved?: boolean;
 }
 /**
  * Clear Story failure wording. Meta restricts Story publishing via
@@ -391,6 +427,8 @@ export async function postStoryCore(argsIn: PostStoryArgs): Promise<Record<strin
   const args = { media_kind: "image" as const, caption: "", ...argsIn };
   const acct = accountOrError(args.account);
   if (!acct.account) return { ok: false, error: acct.error };
+  const crossErr = crossRouteError(acct.account, args.cross_post_facebook);
+  if (crossErr) return { ok: false, error: crossErr };
   const v = mergeResults(
     args.media_kind === "video" ? checkVideo(args.file) : checkImage(args.file),
     checkCaption(args.caption, []),
@@ -404,6 +442,7 @@ export async function postStoryCore(argsIn: PostStoryArgs): Promise<Record<strin
     summary: {
       kind: "story", account_id: acct.account.id, account_username: acct.account.username,
       file: args.file, media_kind: args.media_kind, caption: args.caption, hashtags: [],
+      cross_post_facebook: Boolean(args.cross_post_facebook),
     },
   });
   if (gate) return { ...gate };
@@ -417,15 +456,16 @@ export async function postStoryCore(argsIn: PostStoryArgs): Promise<Record<strin
   let mediaUpload: TempUpload | undefined;
   try {
     // Local story VIDEO: direct resumable upload, same as reels.
-    if (args.media_kind === "video" && canCallLiveFor(acct.account) && isLocalOnlyFile(args.file)) {
+    if (args.media_kind === "video" && canCallLiveFor(acct.account) && acct.account.route !== "instagram" && isLocalOnlyFile(args.file)) {
       try {
-        return unwrapPayload(await publishFlow({
+        return await withCrossPost(unwrapPayload(await publishFlow({
           account: acct.account,
           kind: "post_story",
           containerParams: { media_type: "STORIES" },
           resumableFile: args.file,
           extra: captionNote,
-        }));
+        })), acct.account, args.cross_post_facebook,
+          { kind: "story", media_kind: "video", file: args.file, caption: args.caption });
       } catch (e) {
         if (!(e instanceof ResumableUploadError) || !tempUploadAvailable()) {
           return { ok: false, error: explainStoryPublishError(e), details: v };
@@ -435,7 +475,7 @@ export async function postStoryCore(argsIn: PostStoryArgs): Promise<Record<strin
     const media = await mediaUrlOrError(args.file, "Story media", acct.account);
     if (media.error) return { ok: false, error: media.error, details: v };
     mediaUpload = media.upload;
-    const storyResult = unwrapPayload(await publishFlow({
+    const storyResult = await withCrossPost(unwrapPayload(await publishFlow({
       account: acct.account,
       kind: "post_story",
       containerParams: {
@@ -443,7 +483,8 @@ export async function postStoryCore(argsIn: PostStoryArgs): Promise<Record<strin
         ...(args.media_kind === "video" ? { video_url: media.url } : { image_url: media.url }),
       },
       extra: captionNote,
-    }));
+    })), acct.account, args.cross_post_facebook,
+      { kind: "story", media_kind: args.media_kind, file: args.file, caption: args.caption });
     return storyResult;
   } catch (e) {
     return { ok: false, error: explainStoryPublishError(e), details: v };
@@ -457,7 +498,7 @@ export interface SchedulePostArgs extends PostCallContext {
   /** Story only: image or video. Inferred from the file extension when omitted. */
   media_kind?: "image" | "video";
   caption?: string; hashtags?: string[]; cover?: string;
-  publish_at: string; account?: string; user_approved?: boolean;
+  publish_at: string; account?: string; cross_post_facebook?: boolean; user_approved?: boolean;
   /** Internal (GUI): the file is a bridge-owned copy that may be deleted after a scheduled story publishes. */
   owned_file?: boolean;
   /** Internal: SHA-256 of the exact scheduled-story bytes. */
@@ -477,6 +518,14 @@ export async function schedulePostCore(
   const args = { kind: "reel" as const, caption: "", hashtags: [] as string[], ...argsIn };
   const acct = accountOrError(args.account);
   if (!acct.account) return { ok: false, error: acct.error };
+  const crossErr = crossRouteError(acct.account, args.cross_post_facebook);
+  if (crossErr) return { ok: false, error: crossErr };
+  if (acct.account.route === "instagram" && args.kind !== "story") {
+    return { ok: false, error:
+      "Scheduling reels/feed photos is not available for Instagram Login accounts: Meta's published_at scheduling does not exist on that route, " +
+      "and containers expire after 24 hours. Nothing was scheduled. Post it now with post_reel/post_feed_image, schedule a story (local queue), " +
+      "or connect the Facebook route for Meta scheduling." };
+  }
   const storyMediaKind = args.media_kind ?? inferStoryMediaKind(args.file);
   const checks = [
     args.kind === "reel" || (args.kind === "story" && storyMediaKind === "video")
@@ -501,6 +550,7 @@ export async function schedulePostCore(
       caption: args.caption, hashtags: args.kind === "story" ? [] : args.hashtags,
       ...(args.kind === "reel" && args.cover ? { cover: args.cover } : {}),
       publish_at: args.publish_at,
+      cross_post_facebook: Boolean(args.cross_post_facebook),
     },
   });
   if (gate) return { ...gate };
@@ -521,6 +571,7 @@ export async function schedulePostCore(
         publish_at: args.publish_at,
         owned_file: args.owned_file,
         media_sha256: args.media_sha256 ?? args._media_sha256,
+        cross_post_facebook: Boolean(args.cross_post_facebook),
       },
       { configPath: opts.configPath },
     );
@@ -555,6 +606,7 @@ export async function schedulePostCore(
       container_id: fakeId("container"),
       ...(v.warnings.length ? { warnings: v.warnings } : {}),
       note: dryRunNote("schedule_post") + " In live mode this creates a container with published_at set.",
+      ...(args.cross_post_facebook ? { facebook_cross_post: { ok: true, dry_run: true, scheduled: true } } : {}),
     };
   }
   let mediaUpload: TempUpload | undefined;
@@ -601,7 +653,7 @@ export async function schedulePostCore(
       containerId = await createContainer(acct.account, containerParams);
     }
     const farFuture = new Date(args.publish_at).getTime() - Date.now() > 20 * 3600_000;
-    return { ok: true, scheduled: true, mechanism: "meta_published_at", account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at,
+    return await withCrossPost({ ok: true, scheduled: true, mechanism: "meta_published_at", account: publicAccount(acct.account), container_id: containerId, publish_at: args.publish_at,
       ...(coverWarning ? { cover_warning: coverWarning } : {}),
       ...(v.warnings.length ? { warnings: v.warnings } : {}),
       note:
@@ -611,7 +663,9 @@ export async function schedulePostCore(
           : "") +
         (usedResumable && farFuture
           ? " WARNING: the video was uploaded directly to Meta, but an unpublished container may expire after about 24 hours — for a publish time further away, check the scheduled section in the Instagram app, or schedule closer to the time."
-          : "") };
+          : "") }, acct.account, args.cross_post_facebook,
+      { kind: args.kind === "reel" ? "video" : "photo", file: args.file,
+        caption: fullCaption(args.caption, args.hashtags), publishAt: args.publish_at });
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e), details: v };
   } finally {
@@ -662,6 +716,7 @@ export async function listPostsCore(args: { limit?: number; account?: string } =
       ...(a.cover ? { cover: String(a.cover) } : {}),
       ...(name === "post_reel" ? { comments_enabled: a.comments_enabled !== false } : {}),
       ...(a.publish_at ? { publish_at: String(a.publish_at) } : {}),
+      cross_post_facebook: a.cross_post_facebook === true,
     };
   };
   const parsePayload = (r: { content: { text: string }[] }): Record<string, unknown> | null => {
@@ -793,7 +848,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     `${approvalDesc()} Publish a Reel (video under 90 seconds, under 100 MB, vertical 1080x1920). ` +
       `The cover image is optional — omit it and a frame from the video becomes the cover. ` +
       `If a cover is passed, a local cover is used when a temp-upload ticket exists; otherwise a video frame becomes the cover and the result warns. ` +
-      `The video may be a local file (uploaded directly to Meta) or a public https URL.`,
+      `The video may be a local file (uploaded directly to Meta) or a public https URL. ${CROSS_ASK_NOTE}`,
     {
       file: z.string().describe("Local path to the MP4/MOV video, or a public https video URL"),
       caption: z.string().default(""),
@@ -801,6 +856,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       cover: z.string().optional().describe("Optional cover image: local path to a JPEG/PNG, or a public https image URL. Omit it to use a frame from the video as the cover."),
       comments_enabled: z.boolean().default(true),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
+      cross_post_facebook: z.boolean().default(false).describe(CROSS_POST_DESC),
       user_approved: z.boolean().default(false).describe(USER_APPROVED_DESC),
       approval_id: z.string().optional().describe(APPROVAL_ID_DESC),
     },
@@ -810,12 +866,13 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
 
   tool(
     "post_feed_image",
-    `${approvalDesc()} Publish a single feed photo (JPEG/PNG/WebP, under 100 MB).`,
+    `${approvalDesc()} Publish a single feed photo (JPEG/PNG/WebP, under 100 MB). ${CROSS_ASK_NOTE}`,
     {
       file: z.string().describe("Local path to the image, or a public https image URL"),
       caption: z.string().default(""),
       hashtags: z.array(z.string()).default([]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
+      cross_post_facebook: z.boolean().default(false).describe(CROSS_POST_DESC),
       user_approved: z.boolean().default(false).describe(USER_APPROVED_DESC),
       approval_id: z.string().optional().describe(APPROVAL_ID_DESC),
     },
@@ -826,12 +883,13 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   tool(
     "post_story",
     `${approvalDesc()} Publish a Story (image, or a video under 100 MB). Stories expire after 24 hours. ` +
-      `NOTE: Instagram Stories have no caption field via the API — a caption passed here is checked for length only and is NOT posted. Put any text on the image/video itself.`,
+      `${CROSS_ASK_NOTE} NOTE: Instagram Stories have no caption field via the API — a caption passed here is checked for length only and is NOT posted. Put any text on the image/video itself.`,
     {
       file: z.string().describe("Local path to the image/video, or a public https URL"),
       media_kind: z.enum(["image", "video"]).default("image"),
       caption: z.string().default(""),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
+      cross_post_facebook: z.boolean().default(false).describe(CROSS_POST_DESC),
       user_approved: z.boolean().default(false).describe(USER_APPROVED_DESC),
       approval_id: z.string().optional().describe(APPROVAL_ID_DESC),
     },
@@ -847,7 +905,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       `running (app open, auto-start, or web relay) at that time, otherwise it publishes late when the bridge next runs. ` +
       `For a reel the cover image is optional — omit it and a frame from the video becomes the cover. ` +
       `Instagram does not let this bridge list, edit or cancel a Meta-scheduled post — check it in the Instagram app after scheduling. ` +
-      `A locally queued story can be cancelled in the bridge app.`,
+      `A locally queued story can be cancelled in the bridge app. ${CROSS_ASK_NOTE}`,
     {
       file: z.string().describe("Local path or public https URL of the video/image"),
       kind: z.enum(["reel", "image", "story"]).default("reel"),
@@ -857,6 +915,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
       cover: z.string().optional().describe("Optional cover image for a reel: local path or public https URL. Omit it to use a frame from the video as the cover."),
       publish_at: z.string().describe("Future time, RFC 3339, e.g. 2026-12-04T08:30:00+05:30"),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
+      cross_post_facebook: z.boolean().default(false).describe(CROSS_POST_DESC),
       user_approved: z.boolean().default(false).describe(USER_APPROVED_DESC),
       approval_id: z.string().optional().describe(APPROVAL_ID_DESC),
     },

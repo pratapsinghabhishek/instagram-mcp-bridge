@@ -83,8 +83,11 @@ and is not controlled by the bridge. `bridge_status` reports the mode.
 - Reels via API: **under 90 seconds, under 100 MB**. A longer video must
   be posted from the Instagram app (app allows up to 3 min).
 - Every file: under 100 MB. Caption + hashtags: max 2,200 characters.
-- Needs a **Business or Creator** Instagram account, connected to a
-  Facebook Page (Meta requirement). Note: Meta restricts **Story**
+- Needs a **Business or Creator** Instagram account. The main
+  **Connect with Instagram** route needs no Facebook account at all.
+  The optional Facebook route (for Page cross-posting and Meta
+  scheduling) additionally needs the account connected to a Facebook
+  Page you manage. Note: Meta restricts **Story**
   publishing through the API for some Creator accounts even when
   reels/feed work — if a story fails for that reason the bridge says
   so plainly; switch the account to Business in the Instagram app
@@ -450,13 +453,27 @@ the option may not appear on a normal account.
 
 ## How Instagram connects (one-time setup)
 
-**One-click Connect Instagram (app team / invited testers now,
-public after Meta App Review):** double-click the program and click
-**Connect Instagram** in the dashboard (or run `--connect`) — approve
-your Page and Instagram account on Facebook, then type the short code
-that page shows into the bridge app (never share it); no Meta App of
-your own, no token to copy. If Facebook says the app is not available to you,
-you are not invited yet — use the alternative below.
+**One-click connect (app team / invited testers now, public after
+Meta App Review):** double-click the program and click **Connect with
+Instagram** in the dashboard (or run `--connect`) — approve on
+Instagram, then type the short code that page shows into the bridge
+app (never share it); no Facebook account, no Meta App of your own,
+no token to copy. **Connect with Facebook** (`--connect --facebook`)
+is optional, only for Facebook Page cross-posting and Meta scheduling
+of reels/photos. Honest limits of the Instagram route: no Facebook
+cross-post (an Instagram Login token cannot post to a Page, and
+cannot even see whether Instagram is linked to Facebook), and no
+Meta `published_at` scheduling for reels/photos (stories still use
+the local queue). If Meta says the app is not available to you, you
+are not invited yet — use the alternative below.
+
+**Optional Facebook cross-post:** every posting tool takes
+`cross_post_facebook` (default false). Your AI must ask you first —
+it never assumes. It needs the Facebook connection route and the
+`pages_manage_posts` permission; if Facebook refuses, the Instagram
+post still succeeds and the result explains why. In the dashboard
+the toggle is disabled unless a Facebook-connected account is
+selected.
 
 **Alternative — guided setup with your OWN Meta App (~10-15 min):**
 run the program with `--setup` and follow it step by step:
@@ -471,11 +488,11 @@ Instagram account Business/Creator and linking a Facebook Page,
 contain Instagram/Insta/Gram/Facebook/FB/Meta), (3) adding the
 Instagram and Facebook Login products and pasting one fixed local
 redirect URI (`http://localhost:18787/oauth/callback`, copy button in
-the dashboard) into Facebook Login settings, Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 5 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then (3) entering your App ID
+the dashboard) into Facebook Login settings, Newer apps may only offer **Facebook Login for Business** instead of Facebook Login: add that, create a configuration under Facebook Login for Business → Configurations (General, user access token, Pages + Instagram accounts assets, the same 6 permissions), and paste the redirect URI into Facebook Login for Business → Settings. Honest note: that newer BYOA path is not yet verified end-to-end on a fresh app. Then (3) entering your App ID
 + App Secret and clicking **Connect with my app** — Facebook asks for
-the 5 permissions itself (`instagram_basic`,
+the 6 permissions itself (`instagram_basic`,
 `instagram_content_publish`, `instagram_manage_insights`,
-`pages_read_engagement`, `pages_show_list`), you approve your Page
+`pages_read_engagement`, `pages_show_list`, `pages_manage_posts`), you approve your Page
 and Instagram account, and the approval returns to the bridge on this
 PC. No Graph API Explorer, no permission ticking, no token to copy.
 The token lasts ~60 days; the secret is used once and never saved.
