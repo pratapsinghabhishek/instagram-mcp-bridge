@@ -7,3 +7,5 @@
  * CI asserts all of them match (.github/workflows/desktop.yml).
  */
 export const BRIDGE_VERSION = "1.2.0";
+
+// v1.2.0 retrigger: macOS x64 runner was not acquired in Desktop #17 (infra).
