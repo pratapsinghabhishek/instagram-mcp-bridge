@@ -272,7 +272,7 @@ const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:
 <p style="font-size:32px;font-weight:700;letter-spacing:3px;margin:0">${escapeHtmlText(pickupCode)}</p>
 <p style="margin:8px 0 0;color:#555">Never share this code with anyone. It works once and expires in 10 minutes.</p></div>` : "";
 
-  const payload = JSON.stringify({ ...result, deliveryToken });
+  const payload = JSON.stringify({ ...result, deliveryToken, pickupCode });
   const safePayload = payload.replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -310,6 +310,10 @@ window.__OAUTH_RESULT__ = ${safePayload};
     body: JSON.stringify({ deliveryToken: result.deliveryToken, igUserId: result.igUserId, igUsername: result.igUsername, accessToken: result.accessToken, expiresIn: result.expiresIn, expiresAt: result.expiresAt ?? null })
   }).then(function (r) {
     if (!r.ok) throw new Error('installer answered ' + r.status);
+    // Fast path delivered: delete the server-memory copy now (with the
+    // pickup code only this page knows) instead of letting the token
+    // linger until the 10-minute TTL. Best-effort; TTL is the backstop.
+    fetch('/oauth/instagram/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivery_token: result.deliveryToken, pickup_code: result.pickupCode || '', discard: true }) }).catch(function () {});
     status.textContent = 'Connected as @' + (result.igUsername || result.igUserId) + '.';
     document.getElementById('done').hidden = false;
   }).catch(function () {
@@ -355,7 +359,7 @@ const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:
 
   const canDeliver = Boolean(returnTo && deliveryToken);
   const payload = canDeliver
-    ? JSON.stringify({ deliveryToken, error: errorCode, message }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
+    ? JSON.stringify({ deliveryToken, error: errorCode, message, pickupCode }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
     : "null";
   const target = canDeliver
     ? JSON.stringify(returnTo).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
@@ -377,7 +381,11 @@ const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
     targetAddressSpace: 'loopback',
-    body: JSON.stringify(payload)
+    body: JSON.stringify({ deliveryToken: payload.deliveryToken, error: payload.error, message: payload.message })
+  }).then(function (r) {
+    if (!r.ok) return;
+    // Delivered: delete the server-memory copy with the pickup code.
+    fetch('/oauth/instagram/result', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ delivery_token: payload.deliveryToken, pickup_code: payload.pickupCode || '', discard: true }) }).catch(function () {});
   }).catch(function () { /* dashboard timeout remains the fallback */ });
 })();
 </script>

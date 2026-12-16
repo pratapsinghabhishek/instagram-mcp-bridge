@@ -1223,7 +1223,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <div class="msg" id="oneClickMsg" aria-live="polite"></div>
 <div id="pickupBox" style="display:none;margin-top:10px">
 <label for="pickupCode">Code from the Facebook page</label>
-<p class="hint">After you approve on Facebook, that page shows a code like <b>ABCD-EFGH</b>. Type it here — never share it with anyone. (If the app already shows connected, you can skip this.)</p>
+<p class="hint">After you approve on Facebook, that page shows a code like <b>ABCD-EFGH</b>. Type it here. <b>Never share this code with anyone</b> — nobody from Instagram, Meta or this app will ever ask for it. (If the app already shows connected, you can skip this.)</p>
 <div class="row"><input type="text" id="pickupCode" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" style="flex:1;margin:0">
 <button type="button" class="primary" onclick="submitPickup()">Finish connecting</button></div>
 <div class="msg" id="pickupMsg" aria-live="polite"></div></div>

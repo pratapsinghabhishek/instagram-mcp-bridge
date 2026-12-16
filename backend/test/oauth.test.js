@@ -117,7 +117,8 @@ test("callback page embeds the result once and escapes script-breaking input", (
   // PNA-safe delivery: simple text/plain request + loopback target.
   assert.ok(html.includes("text/plain;charset=UTF-8"));
   assert.ok(html.includes("targetAddressSpace: 'loopback'"));
-  assert.ok(!html.includes("'Content-Type': 'application/json'"));
+  // Loopback POST stays text/plain; only the same-origin discard uses JSON.
+  assert.ok(html.includes("discard: true"));
 });
 
 test("runOAuthExchange: no expiry from Meta -> expiresAt is null", async () => {

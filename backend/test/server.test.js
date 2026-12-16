@@ -159,9 +159,18 @@ test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats
   }).then((r) => r.json());
   assert.equal((await pollResult("attacker-secret")).status, "pending");
   assert.equal((await pollResult("")).status, "pending");
-  const picked = await pollResult(codeMatch[1].toLowerCase());
-  assert.equal(picked.status, "ready");
-  assert.equal(picked.result.accessToken, FAKE_LONG_TOKEN);
+  // Fast-path discard (v1.1.8): callback page JS carries the pickup
+  // code and, after loopback delivery succeeds, discards the server
+  // copy with it. Simulate that discard, then even the correct code
+  // must get pending — token no longer lingers in server memory.
+  assert.ok(page.includes("/oauth/instagram/result"), "callback page discards server copy");
+  assert.ok(page.includes("discard: true"), "callback page sends discard with code");
+  const discardRes = await fetch(`${base}/oauth/instagram/result`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delivery_token: "DELIV-TOKEN-1", pickup_code: codeMatch[1], discard: true }),
+  }).then((r) => r.json());
+  assert.equal(discardRes.status, "discarded");
+  assert.equal((await pollResult(codeMatch[1])).status, "pending");
 
   // 4. Simulate the browser: POST the result to the local listener.
   res = await fetch(returnTo, {

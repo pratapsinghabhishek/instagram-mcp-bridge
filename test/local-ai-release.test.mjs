@@ -112,6 +112,6 @@ test("version sync guard passes and rejects a mismatched tag", () => {
     env: { ...process.env, EXPECTED_TAG: "v9.9.9" }, stdio: "pipe",
   }));
   for (const p of ["package.json", "backend/package.json", "desktop/package.json"]) {
-    assert.equal(JSON.parse(read(p)).version, "1.1.7", p);
+    assert.equal(JSON.parse(read(p)).version, "1.1.8", p);
   }
 });

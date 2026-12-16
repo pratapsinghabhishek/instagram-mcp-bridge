@@ -330,6 +330,14 @@ post, no real tokens. Three real vulnerabilities were found and fixed:
   10-minute TTL. Also: MCP `user_approved:true` is now stripped in
   every approval mode (auto mode previously trusted it, skipping the
   client allowlist/daily cap).
+- **v1.1.8 fix (Claude review 2026-12-16):** when the callback page's
+  direct loopback delivery succeeds, the page now deletes the
+  server-memory copy immediately (discard with the pickup code only
+  that page knows) instead of leaving the token there until the
+  10-minute TTL. Accepted residual: someone who knows a delivery
+  token can burn the 10 pickup attempts and force the user to click
+  Connect again — a nuisance/DoS only, no token disclosure; the
+  attempt cap is what makes code guessing hopeless.
 - **Honest limits (budget ₹0):** installers are unsigned (no paid
   code-signing certificate / Apple Developer ID) and there has been
   no paid independent penetration test. Mitigations: SHA-256 + GPG
