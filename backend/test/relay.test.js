@@ -92,7 +92,7 @@ async function register(base, relayId, overrides = {}) {
 }
 
 /** Start an authorize request; returns the waiting-page details. */
-async function startAuthorize(base, relayId, { clientId, redirectUri, scope = "mcp offline_access" }) {
+async function startAuthorize(base, relayId, { clientId, redirectUri, scope = "mcp offline_access", state = "state-xyz" }) {
   const { verifier, challenge } = pkce();
   const issuer = `${base}/u/${relayId}`;
   const authUrl = new URL(`${issuer}/oauth/authorize`);
@@ -102,7 +102,7 @@ async function startAuthorize(base, relayId, { clientId, redirectUri, scope = "m
     redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: "S256",
-    state: "state-xyz",
+    state,
     scope,
     resource: `${issuer}/mcp`,
   }).toString();
@@ -117,9 +117,9 @@ async function startAuthorize(base, relayId, { clientId, redirectUri, scope = "m
 }
 
 /** Drive authorize -> bridge approval -> token. Returns tokens + details. */
-async function connect(base, relayId, secret, { clientId, redirectUri, scope = "mcp offline_access", clientSecret = null, decision = "approve" }) {
+async function connect(base, relayId, secret, { clientId, redirectUri, scope = "mcp offline_access", clientSecret = null, decision = "approve", state = "state-xyz" }) {
   const { verifier, issuer, requestId, shownCode } =
-    await startAuthorize(base, relayId, { clientId, redirectUri, scope });
+    await startAuthorize(base, relayId, { clientId, redirectUri, scope, state });
 
   const items = await poll(base, relayId, secret);
   const approval = items.find((i) => i.kind === "approval");
@@ -140,7 +140,7 @@ async function connect(base, relayId, secret, { clientId, redirectUri, scope = "
   if (decision === "deny") return { status, approval, verifier };
   assert.equal(status.status, "approved");
   const redirect = new URL(status.redirect_to);
-  assert.equal(redirect.searchParams.get("state"), "state-xyz");
+  assert.equal(redirect.searchParams.get("state"), state);
   assert.equal(redirect.searchParams.get("iss"), issuer); // RFC 9207
   const code = redirect.searchParams.get("code");
   assert.ok(code);
@@ -393,6 +393,31 @@ test("full flow: DCR -> authorize -> approve via poll -> PKCE token -> MCP -> re
 
   const allLogs = logs.join("\n");
   assert.ok(!allLogs.includes(tokens.access_token) && !allLogs.includes(tokens.refresh_token), "tokens leaked into logs");
+});
+
+test("long OAuth state (Gemini web) survives authorize -> approval -> token; absurd state refused", async (t) => {
+  const { base } = await boot(t);
+  const { relayId, secret } = await enroll(base);
+  const redirectUri = "https://oauth-redirect.googleusercontent.com/r/test123";
+  const { body: reg } = await register(base, relayId);
+  // Gemini web sends a state far beyond the old 512-char cap (live
+  // 2026-12-16: "The state value is too long."). It is opaque: accept
+  // and echo it back byte-for-byte through the whole flow.
+  const longState = `gemini-${"Ab1-_".repeat(400)}`; // 2007 chars
+  const { tokens, status } = await connect(base, relayId, secret, {
+    clientId: reg.client_id, redirectUri, state: longState,
+  });
+  assert.ok(tokens.access_token);
+  assert.equal(new URL(status.redirect_to).searchParams.get("state"), longState);
+  // The bound still exists, just higher.
+  const { challenge } = pkce();
+  const res = await fetch(`${base}/u/${relayId}/oauth/authorize?${new URLSearchParams({
+    response_type: "code", client_id: reg.client_id, redirect_uri: redirectUri,
+    code_challenge: challenge, code_challenge_method: "S256",
+    state: "x".repeat(4097),
+  })}`);
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /state value is too long/);
 });
 
 test("deny and expire paths surface via authorize status", async (t) => {

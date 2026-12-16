@@ -1047,7 +1047,10 @@ h1{font-size:20px;margin:0 0 12px}p{color:#b7bdc9;line-height:1.55;margin:0}</st
     }
     const { scope, error: scopeError } = parseScope(q.get("scope"));
     if (scopeError) return invalid("The requested scope is not supported.");
-    if ((q.get("state") || "").length > 512) return invalid("The state value is too long.");
+    // State is opaque and echoed back verbatim; some clients (Gemini web,
+    // live 2026-12-16) send states well over 512 chars, so cap generously
+    // while still bounding memory/redirect-URL size.
+    if ((q.get("state") || "").length > 4096) return invalid("The state value is too long.");
     const resource = resourceFor(req, relayId);
     const requestedResource = q.get("resource");
     if (requestedResource && requestedResource !== resource) {
