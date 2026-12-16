@@ -241,16 +241,21 @@ function allowInsightRows(rows: unknown[]): unknown[] {
     return out;
   });
 }
-const normalizeMetric = (m: string) => (m === "saves" ? "saved" : m);
-// Meta: these account metrics only return with metric_type=total_value;
-// reach / follower_count are time-series (period) metrics.
-const TOTAL_VALUE_METRICS = new Set(["views","likes","comments","shares","saved","total_interactions","accounts_engaged","profile_views","website_clicks"]);
+// Meta metric names differ by level: media insights use "saved",
+// account insights use "saves". Normalize each level to its own name.
+const normalizeMediaMetric = (m: string) => (m === "saves" ? "saved" : m);
+const normalizeAccountMetric = (m: string) => (m === "saved" ? "saves" : m);
+// Meta: these account metrics only return with metric_type=total_value
+// AND period=day (days_28 etc. fail); reach is a time-series metric and
+// follower_count only supports period=day.
+const TOTAL_VALUE_METRICS = new Set(["views","likes","comments","shares","saves","total_interactions","accounts_engaged","profile_views","website_clicks"]);
+const DAY_ONLY_SERIES = new Set(["follower_count"]);
 
 export async function accountInsights(account: Account, period: string, metrics: string[]): Promise<unknown> {
   if (!canCallLiveFor(account)) {
     return { dry_run: true, simulated: "get_account_insights", account: publicAccount(account), note: dryRunNote("get_account_insights"), data: [] };
   }
-  const wanted = [...new Set(metrics.map(normalizeMetric))];
+  const wanted = [...new Set(metrics.map(normalizeAccountMetric))];
   const series = wanted.filter((m) => !TOTAL_VALUE_METRICS.has(m));
   const totals = wanted.filter((m) => TOTAL_VALUE_METRICS.has(m));
   const data: unknown[] = []; const warnings: string[] = [];
@@ -258,8 +263,11 @@ export async function accountInsights(account: Account, period: string, metrics:
     try { const r = (await fn()) as { data?: unknown[] }; if (Array.isArray(r.data)) data.push(...r.data); }
     catch (e) { warnings.push(`${label}: ${e instanceof Error ? e.message : String(e)}`); }
   };
-  if (series.length) await collect("time-series metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: series.join(","), period }));
-  if (totals.length) await collect("total-value metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: totals.join(","), period, metric_type: "total_value" }));
+  const daySeries = series.filter((m) => DAY_ONLY_SERIES.has(m));
+  const periodSeries = series.filter((m) => !DAY_ONLY_SERIES.has(m));
+  if (periodSeries.length) await collect("time-series metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: periodSeries.join(","), period }));
+  if (daySeries.length) await collect("daily metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: daySeries.join(","), period: "day" }));
+  if (totals.length) await collect("total-value metrics", () => graph(account, `/${account.ig_user_id}/insights`, "GET", { metric: totals.join(","), period: "day", metric_type: "total_value" }));
   // Current follower/media counts live on the profile node, not insights.
   let profile: unknown = undefined;
   try { profile = await graph(account, `/${account.ig_user_id}`, "GET", { fields: "username,followers_count,follows_count,media_count" }); }
@@ -274,7 +282,7 @@ export async function mediaInsights(account: Account, mediaId: string, metrics: 
   if (!canCallLiveFor(account)) {
     return { dry_run: true, simulated: "get_post_insights", account: publicAccount(account), note: dryRunNote("get_post_insights"), data: [] };
   }
-  const wanted = [...new Set(metrics.map(normalizeMetric))];
+  const wanted = [...new Set(metrics.map(normalizeMediaMetric))];
   const j = (await graph(account, `/${mediaId}/insights`, "GET", { metric: wanted.join(",") })) as { data?: unknown[] };
   return { data: allowInsightRows(j.data ?? []) };
 }

@@ -284,9 +284,9 @@ function needsApprovalPayload(
     (mode === "draft" || reason
       ? "Nothing was published. The user chose Draft mode: show them the draft_card text verbatim, exactly as written " +
         "(do not rewrite the caption or hashtags), and ask them to reply Approve, Edit or Cancel. " +
-        "Only if they approve this exact draft, call the same tool again with the same arguments plus user_approved:true " +
-        "and the approval_id from this response. " +
-        "If they ask for edits, make the edits, show the new draft, and wait for approval again — never set user_approved:true yourself."
+        "Only if they approve this exact draft, tell them to open the bridge app and click Approve & publish on it (section 3). " +
+        "Approval can ONLY happen in the app — re-calling this tool with user_approved:true or approval_id cannot approve or publish it. " +
+        "If they ask for edits, make the edits and show the new draft."
       : "Nothing was published. The user chose Ask-every-time mode: show them this exact post (media, caption, " +
         "hashtags, account and publish time from the draft summary) and ask for their approval. " +
         "Only after they approve, tell them to open the bridge app and click Approve & publish on this exact draft (section 3). Approval can ONLY happen in the app — re-calling this tool with user_approved:true or approval_id cannot approve or publish it.");

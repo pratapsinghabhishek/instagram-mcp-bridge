@@ -10,6 +10,7 @@ import {
   mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+process.env.BRIDGE_MEDIA_FOLDERS = tmpdir(); // test media lives in tmp, outside home
 import { join } from "node:path";
 
 const tmp = (name) => mkdtempSync(join(tmpdir(), `ig-bridge-${name}-`));

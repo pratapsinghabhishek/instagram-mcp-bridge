@@ -67,7 +67,7 @@ if (!Number.isInteger(portVal) || portVal < (ephemeralOk ? 0 : 1) || portVal > 6
 const httpPort = portVal;
 
 const TOOL_DESCRIPTIONS: Record<string, string> = {
-  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover optional) — follows the bridge approval mode (ask/draft need user_approved:true, auto publishes directly)",
+  post_reel: "Publish a Reel (<90s, <100MB, 1080x1920, cover optional) — follows the bridge approval mode (ask/draft create a draft approved only in the bridge app, auto publishes directly)",
   post_feed_image: "Publish a feed photo — follows the bridge approval mode (ask/draft/auto)",
   post_story: "Publish a Story (image or video) — follows the bridge approval mode (ask/draft/auto)",
   schedule_post: "Schedule a reel/feed image (Meta) or story (local queue, PC + bridge must be running when due) — follows the bridge approval mode (ask/draft/auto)",
@@ -76,9 +76,9 @@ const TOOL_DESCRIPTIONS: Record<string, string> = {
   get_account_insights: "Account totals/trends (read-only)",
   update_post_settings: "Turn comments on/off on a post — approval required first",
   request_uninstall: "Start the uninstall flow — returns a one-time link; nothing is deleted until the user clicks the final Uninstall button in their browser",
-  set_startup_mode: "Switch between auto-start and on-demand, any time, no reinstall — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) switches and saves it to config.json",
+  set_startup_mode: "Switch between auto-start and on-demand, any time, no reinstall — confirm=false only returns the Yes/No question, confirm=true creates an in-app approval request and saves it to config.json",
   list_accounts: "List the Instagram accounts the bridge can post to (id, username, default) — read-only, never shows tokens",
-  set_default_account: "Change the default posting account — confirm=false only returns the Yes/No question, confirm=true (after the user said Yes) saves it to config.json",
+  set_default_account: "Change the default posting account — confirm=false only returns the Yes/No question, confirm=true creates an in-app approval request",
   bridge_status: "Check the master power switch (ON/OFF), approval mode (ask/auto/draft) and queued scheduled stories — read-only, works while OFF; scheduled Meta posts are not cancelled by turning it off",
   transfer_access: "Request giving another AI bridge access — NEVER executes by itself; creates a pending request the user must approve in the bridge app GUI",
 };

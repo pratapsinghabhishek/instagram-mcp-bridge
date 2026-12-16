@@ -47,7 +47,7 @@
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { config, credentialsStatus } from "./config.js";
+import { config } from "./config.js";
 import { resolveAccount, listAccountsPublic, getDefaultAccountId, requestDefaultAccountChange, publicAccount, canCallLiveFor, type Account } from "./accounts.js";
 import { checkVideo, checkImage, checkCaption, checkPublishAt, mergeResults, isUrl } from "./validate.js";
 import {
@@ -114,22 +114,21 @@ function approvalDesc(): string {
     `Bridge approval mode is currently "${mode}" (fresh-read on every call; bridge_status reports the current mode). ` +
     (mode === "auto"
       ? "The user consented to auto-approve, so this publishes directly. "
-      : "Without user_approved:true this publishes NOTHING and returns needs_approval with a draft summary to show the user; " +
-        "only re-call with user_approved:true after the user approves that exact post. ") +
+      : "Calling this publishes NOTHING and returns needs_approval with a draft summary to show the user; " +
+        "only the user can approve it, by clicking Approve & publish in the bridge app — re-calling this tool can never approve it. ") +
     "This is the bridge's own approval only — the host AI app's allow card is separate and not controlled by the bridge."
   );
 }
 const USER_APPROVED_DESC =
-  "Set true ONLY after the user has approved this exact post (media, caption, hashtags, account, time). " +
-  "In ask/draft approval mode, omitting it publishes nothing and returns a needs_approval draft summary to show the user; " +
-  "the approved re-call must use identical arguments plus user_approved:true and the approval_id from that draft. " +
-  "In auto mode it is not needed for allowed clients under the daily cap. Never set it true on your own.";
+  "Ignored over MCP: approval happens ONLY in the bridge app, where the user clicks Approve & publish on the exact draft. " +
+  "In ask/draft mode a posting call publishes nothing and returns a needs_approval draft to show the user; " +
+  "setting this true (or re-calling) can never approve or publish it. In auto mode allowed clients publish directly under the daily cap.";
 const APPROVAL_ID_DESC =
-  "The approval_id from the needs_approval draft response. Required on the approved re-call in ask/draft mode " +
-  "(and when auto-approve falls back to asking): it binds the publish to the exact media bytes and arguments the user approved.";
+  "Do not send this: an approval_id presented over MCP is refused. The pending draft is approved only by the user's " +
+  "Approve & publish click in the bridge app, which binds the publish to the exact media bytes and arguments shown.";
 
 function ok(payload: unknown): { content: { type: "text"; text: string }[] } {
-  return { content: [{ type: "text" as const, text: JSON.stringify(sanitizeForOutput(payload), null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(sanitizeForOutput(payload, new WeakSet(), true), null, 2) }] };
 }
 function fail(message: string, details?: unknown): { content: { type: "text"; text: string }[] } {
   return ok({ ok: false, error: message, ...(details ? { details } : {}) });
@@ -628,7 +627,7 @@ export async function listPostsCore(args: { limit?: number; account?: string } =
   const acct = accountOrError(args.account);
   if (!acct.account) return { ok: false, error: acct.error };
   try {
-    return { ok: true, account: publicAccount(acct.account), ...(await listMedia(acct.account, args.limit ?? 25)) as object, credentials: credentialsStatus() };
+    return { ok: true, account: publicAccount(acct.account), ...(await listMedia(acct.account, args.limit ?? 25)) as object };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
@@ -900,7 +899,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     "Read account totals / trends over a rolling window (followers, views, accounts reached, etc.). Read-only.",
     {
       period: z.enum(["day", "week", "days_28"]).default("days_28"),
-      metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saved", "follower_count"]),
+      metrics: z.array(z.string()).default(["reach", "views", "likes", "comments", "shares", "saves"]),
       account: z.string().optional().describe(ACCOUNT_PARAM_DESC),
     },
     { readOnlyHint: true },
@@ -1163,8 +1162,8 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   tool(
     "bridge_status",
     "Check whether the bridge's master power switch is ON or OFF, the current approval mode " +
-      "(ask / auto / draft — ask is the default; in ask/draft posting tools need user_approved:true plus the draft's approval_id " +
-      "after the user approves, in auto allowed clients publish directly up to a daily cap), and any locally queued scheduled stories. " +
+      "(ask / auto / draft — ask is the default; in ask/draft a posting call only creates a draft the user approves " +
+      "in the bridge app, in auto allowed clients publish directly up to a daily cap), and any locally queued scheduled stories. " +
       "Read-only, and available even while OFF " +
       "(when every other tool except list_accounts is refused). If it is OFF, tell the user to open the " +
       "Instagram Posting MCP Bridge app and turn it on — you cannot turn it on from here. " +

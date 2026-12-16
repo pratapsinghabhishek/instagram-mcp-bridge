@@ -8,6 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+process.env.BRIDGE_MEDIA_FOLDERS = tmpdir(); // test media lives in tmp, outside home
 import { join } from "node:path";
 
 const home = mkdtempSync(join(tmpdir(), "ig-bridge-approval-"));

@@ -130,8 +130,10 @@ export function mediaPathAllowed(pathOrUrl: string): { ok: boolean; error?: stri
   const lexical = resolve(pathOrUrl);
   // Approval snapshots live in <settings>/approved-media — bridge-owned
   // exact-bytes copies, always allowed (GUI approve publishes them).
-  try { const snap = join(configDir(), "approved-media");
-    if (lexical.startsWith(snap + sep)) return { ok: true }; } catch { /* ignore */ }
+  try { for (const owned of ["approved-media", "scheduled-media", ".gui-uploads"]) {
+      const snap = join(configDir(), owned);
+      if (lexical.startsWith(snap + sep)) return { ok: true };
+    } } catch { /* ignore */ }
   for (const d of [join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg")]) {
     if (lexical === d || lexical.startsWith(d + sep)) return { ok: false, error: "That file is inside a protected folder (bridge settings/credentials) and can never be posted." };
   }
