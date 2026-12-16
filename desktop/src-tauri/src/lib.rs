@@ -488,8 +488,23 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// True when `url` belongs in the user's system browser rather than in
+/// the app window: external http(s) hosts, mailto/tel. Loopback and the
+/// splash page stay in-app; anything else is refused outright.
+fn opens_in_system_browser(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => {
+            let host = url.host_str().unwrap_or("");
+            !(host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "tauri.localhost")
+        }
+        "mailto" | "tel" => true,
+        _ => false,
+    }
+}
+
 fn build_main_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
+    let new_window_handle = app.clone();
     WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
         .title("Instagram Bridge")
         .inner_size(980.0, 760.0)
@@ -502,23 +517,34 @@ fn build_main_window(app: &AppHandle, start_hidden: bool) -> tauri::Result<Webvi
             match url.scheme() {
                 // Splash page + webview internals.
                 "tauri" | "about" | "data" | "blob" => true,
-                "http" | "https" => {
-                    let host = url.host_str().unwrap_or("");
-                    if host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "tauri.localhost" {
-                        true
-                    } else {
+                "http" | "https" | "mailto" | "tel" => {
+                    if opens_in_system_browser(url) {
                         // External links (Meta pages, help, OAuth help, ...)
                         // belong in the user's real browser.
                         let _ = handle.opener().open_url(url.as_str(), None::<&str>);
                         false
+                    } else {
+                        true
                     }
-                }
-                "mailto" | "tel" => {
-                    let _ = handle.opener().open_url(url.as_str(), None::<&str>);
-                    false
                 }
                 _ => false,
             }
+        })
+        // target="_blank" links and window.open() do NOT go through
+        // on_navigation — without this handler WebView2/WKWebView silently
+        // drop them (the "Open the Facebook approval page" link did
+        // nothing when clicked). Route external URLs to the system
+        // browser and deny the in-app window; loopback/about:blank new
+        // windows are denied too (the dashboard's window.open('','_blank')
+        // pre-open then returns null and it falls back to showing the
+        // approval link, which now works via this handler).
+        .on_new_window(move |url, _features| {
+            if opens_in_system_browser(&url) {
+                let _ = new_window_handle
+                    .opener()
+                    .open_url(url.as_str(), None::<&str>);
+            }
+            tauri::webview::NewWindowResponse::Deny
         })
         .build()
 }
@@ -591,4 +617,31 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_in_system_browser;
+
+    fn check(url: &str) -> bool {
+        opens_in_system_browser(&url.parse::<tauri::Url>().unwrap())
+    }
+
+    #[test]
+    fn external_links_open_in_system_browser() {
+        // The Facebook approval link and other dashboard help links.
+        assert!(check("https://www.facebook.com/dialog/oauth?client_id=1"));
+        assert!(check("https://ig-bridge-backend.onrender.com/oauth/instagram/start"));
+        assert!(check("https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases"));
+        assert!(check("mailto:someone@example.com"));
+    }
+
+    #[test]
+    fn loopback_and_internals_stay_in_app() {
+        assert!(!check("http://127.0.0.1:8791/?t=abc"));
+        assert!(!check("http://localhost:8791/"));
+        assert!(!check("http://tauri.localhost/index.html"));
+        assert!(!check("about:blank"));
+        assert!(!check("tauri://localhost/uninstall.html"));
+    }
 }

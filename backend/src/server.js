@@ -57,7 +57,7 @@ import { createRelayHandler } from "./relay.js";
 
 // Keep in sync with backend/package.json and the bridge version
 // (src/version.ts) — CI asserts every version in the repo matches.
-export const VERSION = "1.1.8";
+export const VERSION = "1.1.9";
 
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)

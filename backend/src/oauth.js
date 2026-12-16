@@ -257,6 +257,11 @@ export async function runOAuthExchange(deps, code) {
   };
 }
 
+const BRAND_HEADER = `<header style="border-bottom:1px solid #e5e5e5;padding-bottom:12px;margin-bottom:20px">
+<p style="margin:0;font-weight:700;font-size:18px">Instagram Posting MCP Bridge</p>
+<p style="margin:4px 0 0;color:#555;font-size:14px">Official connection page for the desktop app. This page never asks for your password — Facebook handled the sign-in. Project: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge">github.com/pratapsinghabhishek/instagram-mcp-bridge</a></p>
+</header>`;
+
 /**
  * Render the callback success page. The page POSTs the result from the
  * USER'S OWN BROWSER to the local installer listener (return_to), because
@@ -279,7 +284,7 @@ const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:
 <title>Instagram connected — Instagram MCP Bridge</title>
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#111}code{background:#f0f0f0;padding:2px 6px;border-radius:4px}.ok{color:#0a7a2f}.err{color:#b00020}textarea{width:100%;height:88px;font-family:monospace}button{padding:10px 16px;font-size:15px;cursor:pointer}</style>
 </head><body>
-<h1>Instagram connected</h1>
+${BRAND_HEADER}<h1>Instagram connected</h1>
 <p id="status">Finishing the connection with the bridge on your PC…</p>${pickupBox}
 <div id="fallback" hidden>
 <p>Your browser could not hand the connection to the bridge directly — that is normal in some browsers. <strong>Go back to the bridge app and type the code above</strong> where it asks. You can close this tab once it shows connected.</p>
@@ -369,7 +374,7 @@ const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:
 <title>${escapeHtmlText(title)} — Instagram MCP Bridge</title>
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#111;line-height:1.5}h1{font-size:22px}.err{color:#b00020}</style>
 </head><body>
-<h1 class="err">${escapeHtmlText(title)}</h1>
+${BRAND_HEADER}<h1 class="err">${escapeHtmlText(title)}</h1>
 <p>${escapeHtmlText(message)}</p>
 <p>Nothing was saved. Go back to the bridge app, type the code above if it asks, then click <strong>Connect Instagram</strong> to try again.</p>${pickupBox}
 <script>
