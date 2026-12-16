@@ -218,11 +218,12 @@ export async function listMedia(account: Account, limit = 25): Promise<unknown> 
     };
   }
   const j = (await graph(account, `/${account.ig_user_id}/media`, "GET", {
-    fields: "id,caption,media_type,media_url,permalink,timestamp,like_count,comments_count",
+    fields: "id,caption,media_type,permalink,timestamp,like_count,comments_count",
     limit,
   })) as { data?: Array<Record<string, unknown>> };
   // Field allowlist: only these reach the AI (never raw Graph objects).
-  const FIELDS = ["id","caption","media_type","media_url","permalink","timestamp","like_count","comments_count"];
+  // media_url dropped: long signed CDN URLs bloat AI output and expire; permalink is enough.
+  const FIELDS = ["id","caption","media_type","permalink","timestamp","like_count","comments_count"];
   return { posts: (j.data ?? []).map((p) => Object.fromEntries(FIELDS.filter((f) => f in p).map((f) => [f, p[f]]))) };
 }
 

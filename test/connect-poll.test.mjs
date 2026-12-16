@@ -47,6 +47,12 @@ test("polling delivery saves the account without any browser POST", async () => 
       onConnected: (info) => resolve({ info, listener }),
       onError: (m) => resolve({ error: m, listener }),
     });
+    // No polling until the user types the server code from the
+    // callback page (Option A) — then pickup proceeds.
+    setTimeout(() => {
+      assert.equal(state.polls, 0, "no result polling before code entry");
+      assert.equal(listener.submitPickupCode("ABCD-EFGH"), true);
+    }, 80);
   });
   const { info, error, listener } = await connected;
   assert.equal(error, undefined);
@@ -72,6 +78,7 @@ test("polling delivery surfaces a backend error outcome", async () => {
       onConnected: () => resolve({ connected: true, listener }),
       onError: (m) => resolve({ message: m, listener }),
     });
+    listener.submitPickupCode("ABCD-EFGH");
   });
   const { message, connected, listener } = await failed;
   assert.equal(connected, undefined);

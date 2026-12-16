@@ -3,7 +3,7 @@
 ## Where data goes
 | Data | Local PC | Relay server | Meta | Your AI provider |
 |---|---|---|---|---|
-| Instagram access token | Stored (OS credential store) | Passes through for seconds at one-click Connect only, never stored; pickup needs a code that never travels in a URL | Issued by Meta | Never sent (sanitized + field allowlists) |
+| Instagram access token | Stored (OS credential store) | Passes through for seconds at one-click Connect only, never stored; pickup needs a server-generated code shown only on the callback page, typed into the app, never in a URL | Issued by Meta | Never sent (sanitized + field allowlists) |
 | Captions/hashtags/media URL or file reference (web AI) | Yes | Processed in transit, not stored long-term | Sent to publish | Yes — you typed it there |
 | Post list / insights | Yes | In transit for web AI | Source | Allowlisted fields only |
 | Account username/id | Yes | In transit for web AI | Yes | Yes |

@@ -453,8 +453,9 @@ the option may not appear on a normal account.
 **One-click Connect Instagram (app team / invited testers now,
 public after Meta App Review):** double-click the program and click
 **Connect Instagram** in the dashboard (or run `--connect`) — approve
-your Page and Instagram account on Facebook; no Meta App of your own,
-no token to copy. If Facebook says the app is not available to you,
+your Page and Instagram account on Facebook, then type the short code
+that page shows into the bridge app (never share it); no Meta App of
+your own, no token to copy. If Facebook says the app is not available to you,
 you are not invited yet — use the alternative below.
 
 **Alternative — guided setup with your OWN Meta App (~10-15 min):**
@@ -533,7 +534,10 @@ See **backend/README.md** for the full contract.
   over HTTPS to pick the result up itself. For that pickup the token
   rests in backend **process memory only** — hash-keyed by the
   delivery token, one-time retrieval, deleted on fetch, 10-minute
-  hard TTL, never in the database or on disk, never logged.
+  hard TTL, never in the database or on disk, never logged. Pickup
+  also requires a code the server generates at callback time and
+  shows only on the callback page (the user types it into the app);
+  a crafted start link cannot choose it.
 - **Temp media URLs:** ticket-gated `PUT /media/upload` (100 MB max,
   mp4/mov/jpg/png/webp by magic bytes), returns a public URL for the
   Graph API, auto-deletes after 24h (or right after posting). Storage

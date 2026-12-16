@@ -320,6 +320,16 @@ post, no real tokens. Three real vulnerabilities were found and fixed:
   folders always refused); relay carries an explicit MCP method +
   tool allowlist; HTTP mode binds 127.0.0.1 by default with
   constant-time token compare; GitHub Actions pinned by commit SHA.
+- **v1.1.7 fix (Claude code review 2026-12-16):** the v1.1.4 pickup
+  code's hash travelled in the start link, so an attacker could craft
+  a link with their own secret and pick up the token after the victim
+  authorized. Now the server generates the pickup code at callback
+  time and shows it only on the callback page; the user types it into
+  the bridge app. Any `pickup_hash` in a link is ignored, pickup
+  attempts are capped, and the code is one-time with the same
+  10-minute TTL. Also: MCP `user_approved:true` is now stripped in
+  every approval mode (auto mode previously trusted it, skipping the
+  client allowlist/daily cap).
 - **Honest limits (budget ₹0):** installers are unsigned (no paid
   code-signing certificate / Apple Developer ID) and there has been
   no paid independent penetration test. Mitigations: SHA-256 + GPG

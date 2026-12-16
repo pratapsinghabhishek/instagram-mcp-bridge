@@ -61,13 +61,27 @@ test("result pickup route: pending -> ready once -> pending again; token in body
 
 test("attacker link cannot steal token: delivery_token without pickup_code gets nothing", async () => {
   const { createHash } = await import("node:crypto");
-  const pickupHash = createHash("sha256").update("real-pickup-code").digest("hex");
+  const pickupHash = createHash("sha256").update("REALPICKUPCODE").digest("hex"); // hash of normalized server code
   const pendingResults = new PendingResults();
   pendingResults.put("leaked-delivery", { status: "ready", result: { accessToken: "TOK" } }, pickupHash);
   assert.equal(pendingResults.take("leaked-delivery"), null);
   assert.equal(pendingResults.take("leaked-delivery", "wrong"), null);
   assert.equal(pendingResults.size, 1); // not consumed by attacker
   assert.equal(pendingResults.discard("leaked-delivery", "wrong"), false);
+  // Entry is case/dash-insensitive (user types ABCD-EFGH style).
   assert.deepEqual(pendingResults.take("leaked-delivery", "real-pickup-code"),
     { status: "ready", result: { accessToken: "TOK" } });
+});
+
+test("pickup attempts capped: 10 wrong guesses destroy the entry", async () => {
+  const { createHash } = await import("node:crypto");
+  const { makePickupCode, normalizePickupCode } = await import("../src/pending-results.js");
+  const code = makePickupCode();
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const store = new PendingResults();
+  store.put("tok", { status: "ready", result: { accessToken: "TOK" } },
+    createHash("sha256").update(normalizePickupCode(code)).digest("hex"));
+  for (let i = 0; i < 10; i++) assert.equal(store.take("tok", "AAAA-AAAA"), null);
+  assert.equal(store.take("tok", code), null); // destroyed after cap
+  assert.equal(store.size, 0);
 });

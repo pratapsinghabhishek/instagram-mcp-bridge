@@ -266,7 +266,12 @@ export async function runOAuthExchange(deps, code) {
  * and the OAuth state is already consumed, so the URL cannot be replayed
  * to fetch the token again.
  */
-export function renderCallbackPage({ result, returnTo, deliveryToken }) {
+export function renderCallbackPage({ result, returnTo, deliveryToken, pickupCode = null }) {
+const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:12px;padding:16px;margin:20px 0;text-align:center">
+<p style="margin:0 0 8px">If the bridge app asks for a code, type this one there:</p>
+<p style="font-size:32px;font-weight:700;letter-spacing:3px;margin:0">${escapeHtmlText(pickupCode)}</p>
+<p style="margin:8px 0 0;color:#555">Never share this code with anyone. It works once and expires in 10 minutes.</p></div>` : "";
+
   const payload = JSON.stringify({ ...result, deliveryToken });
   const safePayload = payload.replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
   return `<!doctype html>
@@ -275,9 +280,9 @@ export function renderCallbackPage({ result, returnTo, deliveryToken }) {
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#111}code{background:#f0f0f0;padding:2px 6px;border-radius:4px}.ok{color:#0a7a2f}.err{color:#b00020}textarea{width:100%;height:88px;font-family:monospace}button{padding:10px 16px;font-size:15px;cursor:pointer}</style>
 </head><body>
 <h1>Instagram connected</h1>
-<p id="status">Finishing the connection with the bridge on your PC…</p>
+<p id="status">Finishing the connection with the bridge on your PC…</p>${pickupBox}
 <div id="fallback" hidden>
-<p>Your browser could not hand the connection to the bridge directly — that is normal in some browsers. <strong>Go back to the bridge dashboard tab</strong>: the bridge is fetching the connection securely by itself and should show you as connected within a few seconds. You can close this tab once it does.</p>
+<p>Your browser could not hand the connection to the bridge directly — that is normal in some browsers. <strong>Go back to the bridge app and type the code above</strong> where it asks. You can close this tab once it shows connected.</p>
 <p>Only if the dashboard still does not show connected after a minute, reveal the token below and paste it into the dashboard's token box (Advanced: paste a token instead), together with the Instagram account ID. Never paste the token into any chat.</p>
 <button id="reveal" type="button">Still not connected — show token</button>
 <div id="tokenbox" hidden>
@@ -342,7 +347,12 @@ function escapeHtmlText(s) {
  * the error immediately instead of waiting out its 10-minute timeout.
  * No token exists on this path, so nothing sensitive is embedded.
  */
-export function renderCallbackErrorPage({ title = "Instagram connection did not finish", message, returnTo = null, deliveryToken = null, errorCode = "connect_failed" }) {
+export function renderCallbackErrorPage({ title = "Instagram connection did not finish", message, returnTo = null, deliveryToken = null, errorCode = "connect_failed", pickupCode = null }) {
+const pickupBox = pickupCode ? `<div style="border:2px solid #111;border-radius:12px;padding:16px;margin:20px 0;text-align:center">
+<p style="margin:0 0 8px">If the bridge app asks for a code, type this one there:</p>
+<p style="font-size:32px;font-weight:700;letter-spacing:3px;margin:0">${escapeHtmlText(pickupCode)}</p>
+<p style="margin:8px 0 0;color:#555">Never share this code with anyone. It works once and expires in 10 minutes.</p></div>` : "";
+
   const canDeliver = Boolean(returnTo && deliveryToken);
   const payload = canDeliver
     ? JSON.stringify({ deliveryToken, error: errorCode, message }).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")
@@ -357,7 +367,7 @@ export function renderCallbackErrorPage({ title = "Instagram connection did not 
 </head><body>
 <h1 class="err">${escapeHtmlText(title)}</h1>
 <p>${escapeHtmlText(message)}</p>
-<p>Nothing was saved. Close this tab, go back to the bridge dashboard on your PC, and click <strong>Connect Instagram</strong> to try again.</p>
+<p>Nothing was saved. Go back to the bridge app, type the code above if it asks, then click <strong>Connect Instagram</strong> to try again.</p>${pickupBox}
 <script>
 (function () {
   var payload = ${payload};

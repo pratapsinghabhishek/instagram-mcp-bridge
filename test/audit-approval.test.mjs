@@ -96,6 +96,15 @@ test("auto-approve: per-client allowlist + daily cap + audit log", async () => {
   assert.equal(r.needs_approval, true, "daily cap reached falls back to asking");
   assert.match(JSON.stringify(r), /daily_cap|cap/i);
 
+  // Auto-mode bypass regression (2026-12-16): user_approved:true from
+  // an MCP client must NOT skip allowlist or cap.
+  currentClient = "Codex";
+  r = payload(await tools.get("post_reel").handler({ ...args, user_approved: true }));
+  assert.equal(r.needs_approval, true, "non-allowlisted + user_approved still needs approval");
+  currentClient = "Claude Code";
+  r = payload(await tools.get("post_reel").handler({ ...args, user_approved: true }));
+  assert.equal(r.needs_approval, true, "cap reached + user_approved still needs approval");
+
   const audit = approval.getApprovalAudit(configPath, 50);
   const decisions = audit.map((e) => e.decision);
   assert.ok(decisions.includes("auto_approved"));

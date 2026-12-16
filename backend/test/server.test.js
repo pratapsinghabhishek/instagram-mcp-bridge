@@ -146,6 +146,22 @@ test("full loop: health -> oauth -> ticket -> upload -> serve -> delete -> stats
   assert.equal(result.igUsername, "stud.playz");
   assert.equal(result.accessToken, FAKE_LONG_TOKEN);
   assert.equal(result.deliveryToken, "DELIV-TOKEN-1");
+  // Attacker-link regression (2026-12-16): the pickup_hash in the
+  // start link was attacker-chosen in this test (hash of a known
+  // string) — it must be IGNORED. Polling with that secret gets
+  // nothing; only the server-generated code shown on the callback
+  // page picks the result up.
+  const codeMatch = page.match(/letter-spacing:3px[^>]*>([A-Z2-9]{4}-[A-Z2-9]{4})</);
+  assert.ok(codeMatch, "callback page shows the server pickup code");
+  const pollResult = (pickup_code) => fetch(`${base}/oauth/instagram/result`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ delivery_token: "DELIV-TOKEN-1", pickup_code }),
+  }).then((r) => r.json());
+  assert.equal((await pollResult("attacker-secret")).status, "pending");
+  assert.equal((await pollResult("")).status, "pending");
+  const picked = await pollResult(codeMatch[1].toLowerCase());
+  assert.equal(picked.status, "ready");
+  assert.equal(picked.result.accessToken, FAKE_LONG_TOKEN);
 
   // 4. Simulate the browser: POST the result to the local listener.
   res = await fetch(returnTo, {
@@ -278,7 +294,8 @@ test("oauth config_id dialog + friendly HTML callback error with error delivery"
   const page = await res.text();
   assert.ok(page.includes("Instagram connection did not finish"));
   assert.ok(page.includes("No Instagram Business/Creator account"));
-  assert.ok(page.includes("Close this tab"));
+  assert.ok(page.includes("type the code above"));
+  assert.match(page, /[A-Z2-9]{4}-[A-Z2-9]{4}/, "error page shows server pickup code");
   assert.ok(page.includes("meta_exchange_failed"));
   assert.ok(page.includes("DELIV-ERR-1"), "error delivery carries the delivery token");
   assert.ok(page.includes(returnTo), "error delivery targets the local listener");

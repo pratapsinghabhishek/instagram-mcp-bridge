@@ -35,6 +35,7 @@
  *                 desktop shell handshake; all other logs go to stderr
  */
 import { timingSafeEqual } from "node:crypto";
+import { createInterface } from "node:readline";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -169,14 +170,21 @@ if (args.includes("--uninstall-cleanup")) {
 }
 
 if (args.includes("--connect")) {
-  startConnect({
+  const connectServer = startConnect({
     backend: argValue("--backend"),
     port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined,
     envPath: argValue("--env"),
     configPath: argValue("--config"),
     stay: args.includes("--stay"),
     openBrowser: !args.includes("--no-open"),
-  });
+  }) as ReturnType<typeof startConnect> & { submitPickupCode?: (code: string) => boolean };
+  if (process.stdin.isTTY) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    rl.question("After approving on Facebook, type the code shown on that page here (never share it): ", (code) => {
+      connectServer.submitPickupCode?.(code);
+      rl.close();
+    });
+  }
   // Listener owns the process until connect succeeds (then exits).
   // No top-level await: the SEA bundle is CommonJS. Park forever;
   // the listener's server keeps the event loop alive meanwhile.

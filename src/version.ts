@@ -6,4 +6,4 @@
  * package.json, desktop/src-tauri/Cargo.toml and tauri.conf.json —
  * CI asserts all of them match (.github/workflows/desktop.yml).
  */
-export const BRIDGE_VERSION = "1.1.6";
+export const BRIDGE_VERSION = "1.1.7";

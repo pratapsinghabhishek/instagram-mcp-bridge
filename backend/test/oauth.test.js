@@ -189,7 +189,7 @@ test("callback error page: friendly HTML, error delivery POST, escaped message",
     errorCode: "meta_exchange_failed",
   });
   assert.ok(html.includes("Instagram connection did not finish"));
-  assert.ok(html.includes("Close this tab"));
+  assert.ok(html.includes("Connect Instagram"));
   assert.ok(html.includes("Connect Instagram"));
   assert.ok(!html.includes("<script>alert(1)</script>"), "message is escaped");
   assert.ok(html.includes("meta_exchange_failed"));

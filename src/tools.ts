@@ -730,7 +730,11 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         const client = normalizeClientKey(
           typeof ctx.client === "function" ? ctx.client() : ctx.client,
         );
-        const callArgs: Record<string, unknown> = { ...(args ?? {}), _client: client };
+        // MCP calls can NEVER claim user approval — in ANY mode. Without
+        // this, auto mode trusted user_approved:true and skipped the
+        // client allowlist + daily cap (found 2026-12-16). The GUI's
+        // trusted path does not go through here.
+        const callArgs: Record<string, unknown> = { ...(args ?? {}), _client: client, user_approved: false };
         const mode = getApprovalMode();
 
         // GUI-ONLY APPROVAL: an AI presenting approval_id/user_approved
@@ -746,9 +750,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
         if (mode !== "auto") {
           // Ask/draft: an approval claim without approval_id is not
           // proof the user saw this exact post — force a fresh draft.
-          const result = await handler(
-            args?.user_approved === true ? { ...callArgs, user_approved: false } : callArgs,
-          );
+          const result = await handler(callArgs);
           return withPendingApproval(result, client, callArgs);
         }
 

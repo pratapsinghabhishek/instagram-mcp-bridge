@@ -754,6 +754,19 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
         result: connectPending.result, error: connectPending.error,
       });
     }
+    if (req.method === "POST" && url.pathname === "/api/connect/code") {
+      const body = await readJson(req);
+      const code = String(body.code ?? "").trim();
+      if (!connectPending || connectPending.state !== "waiting" || !connectPending.server) {
+        return sendJson(res, 400, { ok: false, error: "No connection is waiting. Click Connect Instagram first." });
+      }
+      if (!code) return sendJson(res, 400, { ok: false, error: "Type the code shown on the Facebook page." });
+      const submit = (connectPending.server as Server & { submitPickupCode?: (c: string) => boolean }).submitPickupCode;
+      if (!submit || !submit(code)) {
+        return sendJson(res, 400, { ok: false, error: "That code could not be used. Check it and try again." });
+      }
+      return sendJson(res, 200, { ok: true });
+    }
     if (req.method === "POST" && url.pathname === "/api/connect/cancel") {
       if (connectPending && (connectPending.state === "starting" || connectPending.state === "waiting")) {
         connectPending.state = "cancelled";
@@ -1208,6 +1221,12 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <div class="row"><button type="button" class="primary" id="oneClickBtn" onclick="doOneClick()">Connect Instagram</button>
 <button type="button" class="ghost" id="oneClickCancel" onclick="cancelOneClick()" style="display:none">Cancel</button></div>
 <div class="msg" id="oneClickMsg" aria-live="polite"></div>
+<div id="pickupBox" style="display:none;margin-top:10px">
+<label for="pickupCode">Code from the Facebook page</label>
+<p class="hint">After you approve on Facebook, that page shows a code like <b>ABCD-EFGH</b>. Type it here — never share it with anyone. (If the app already shows connected, you can skip this.)</p>
+<div class="row"><input type="text" id="pickupCode" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" style="flex:1;margin:0">
+<button type="button" class="primary" onclick="submitPickup()">Finish connecting</button></div>
+<div class="msg" id="pickupMsg" aria-live="polite"></div></div>
 
 <details id="setupCard"><summary>Use your own Meta App <span class="hint">(alternative — about 10–15 minutes, first time only)</span></summary>
 <p class="sub" style="margin-top:12px">Prefer your own app, or not invited to one-click yet? For your own account, Meta requires no review and no business documents. Your token is saved only on this PC — never paste it into any chat.</p>
@@ -1509,7 +1528,7 @@ document.getElementById('ffprobeHint').textContent=j.ffprobe?'':ff;
 document.getElementById('ffprobeHelp').textContent=ff;}
 function doneStep(n){document.getElementById('step'+n).classList.add('done');}
 let oneClickTimer=null;
-function oneClickReset(){clearInterval(oneClickTimer);
+function oneClickReset(){clearInterval(oneClickTimer);document.getElementById('pickupBox').style.display='none';
 document.getElementById('oneClickBtn').disabled=false;
 document.getElementById('oneClickCancel').style.display='none';}
 async function doOneClick(){const msg=document.getElementById('oneClickMsg');const btn=document.getElementById('oneClickBtn');
@@ -1518,7 +1537,7 @@ btn.disabled=true;msg.className='msg';msg.textContent='Starting… opening Faceb
 const{j}=await api('/api/connect/start',{});
 if(!j.ok){if(tab)tab.close();oneClickReset();msg.className='msg err';msg.textContent='Could not start: '+(j.error||'unknown error');return;}
 if(tab)tab.location=j.authUrl;
-document.getElementById('oneClickCancel').style.display='';
+document.getElementById('oneClickCancel').style.display='';document.getElementById('pickupBox').style.display='';
 msg.innerHTML='Waiting for your approval on Facebook… approve your Page and Instagram account in the new tab. '+
 'The first load can take up to a minute — please keep this dashboard open.'+
 (tab?'':' <a href="'+esc(j.authUrl)+'" target="_blank" rel="noopener">Open the Facebook approval page</a>');
@@ -1536,6 +1555,11 @@ const t=document.getElementById('tokenPasteDetails');if(t)t.open=true;
 const el=document.getElementById('token');if(el){el.scrollIntoView({behavior:'smooth',block:'center'});el.focus();}}
 function cancelledMsg(){return 'Cancelled — nothing was saved. You can close the Facebook tab. '+
 'Already have a token from the Facebook tab? <button type="button" class="ghost" onclick="showTokenPaste()">Paste a token instead</button>';}
+async function submitPickup(){const code=document.getElementById('pickupCode').value.trim();
+const m=document.getElementById('pickupMsg');if(!code){m.className='msg err';m.textContent='Type the code shown on the Facebook page.';return;}
+const{j}=await api('/api/connect/code',{code});
+if(j.ok){m.className='msg';m.textContent='Code sent — finishing the connection…';}
+else{m.className='msg err';m.textContent=j.error||'That code could not be used.';}}
 async function cancelOneClick(){await api('/api/connect/cancel',{});oneClickReset();
 const msg=document.getElementById('oneClickMsg');msg.className='msg';msg.innerHTML=cancelledMsg();}
 async function toggleStartup(){const mode=state.startupMode==='auto_start'?'on_demand':'auto_start';
