@@ -311,7 +311,8 @@ export async function updateMedia(account: Account, mediaId: string, params: Rec
 }
 
 // ---------------------------------------------------------------------------
-// Optional Facebook Page cross-post (facebook-route accounts only).
+// Optional Facebook Page cross-post (facebook-route accounts ONLY —
+// unified/instagram accounts have no Page linked and are refused).
 // Needs the pages_manage_posts permission; tokens connected before it was
 // requested will fail here with a clear reconnect message, while the
 // Instagram post itself still succeeds (caller merges the result).
@@ -325,8 +326,9 @@ export interface CrossPostResult {
 }
 
 async function pageTokenAndId(account: Account): Promise<{ pageId: string; pageName: string | null; pageToken: string }> {
-  if (account.route === "instagram") {
-    throw new Error("This account connected with Instagram Login, so there is no Facebook Page to cross-post to. Connect the Facebook route to cross-post.");
+  if (account.route !== "facebook") {
+    const how = account.route === "unified" ? "Unified Login" : "Instagram Login";
+    throw new Error(`This account connected with ${how}, so there is no Facebook Page to cross-post to. Connect the Facebook route to cross-post.`);
   }
   let pageId = account.page_id ?? null;
   let pageName = account.page_name ?? null;

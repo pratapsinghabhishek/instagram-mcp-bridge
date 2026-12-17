@@ -28,7 +28,10 @@ post form.
 
 ## Revoke access
 Remove the app permission in Facebook Settings → Business
-integrations, or uninstall. Either stops all posting.
+integrations (or Instagram Settings → Apps and websites), or
+uninstall. Either stops all posting. The main Connect Instagram
+route (Meta Unified Login) uses a system-user token that does not
+expire on its own — revoking it as above is how you end access.
 
 ## Contact
 pratapsinghabhishek301@gmail.com

@@ -95,8 +95,9 @@ Usage:
   node dist/index.js --dry-run        force dry-run (no real Instagram call)
   node dist/index.js --list-tools     print the tools and exit
   node dist/index.js --setup          guided setup with your OWN Meta App (~10-15 min, alternative)
-  node dist/index.js --connect        one-click connect via Instagram Login (main route, no Facebook needed)
-  node dist/index.js --connect --facebook  connect via Facebook instead (optional; enables Page cross-post + Meta scheduling)
+  node dist/index.js --connect        one-click connect via Unified Login (main route: sign in with Instagram or Facebook, no Page needed)
+  node dist/index.js --connect --facebook  connect via Facebook instead (optional; enables Page cross-post)
+  node dist/index.js --connect --instagram legacy Instagram Login route (only for apps that already have it)
   node dist/index.js --wake           tiny wake listener for auto-start / remote AI
   node dist/index.js --gui            open the dashboard in your browser (also on double-click)
   node dist/index.js --desktop        dashboard for the desktop shell (no idle shutdown, relay survives GUI close)
@@ -172,7 +173,7 @@ if (args.includes("--uninstall-cleanup")) {
 
 if (args.includes("--connect")) {
   const connectServer = startConnect({
-    route: args.includes("--facebook") ? "facebook" : "instagram",
+    route: args.includes("--facebook") ? "facebook" : args.includes("--instagram") ? "instagram" : "unified",
     backend: argValue("--backend"),
     port: argValue("--port") !== undefined ? Number(argValue("--port")) : undefined,
     envPath: argValue("--env"),

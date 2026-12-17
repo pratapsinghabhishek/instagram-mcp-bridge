@@ -7,7 +7,9 @@
  * What it does:
  *   GET  /health                    liveness probe (no secrets in the reply)
  *   GET  /                         endpoint index (JSON)
- *   GET  /oauth/instagram/start    begin one-click Instagram OAuth
+ *   GET  /oauth/unified/start      begin Unified Login (main route)
+ *   GET  /oauth/unified/callback   Meta redirects here with ?code&state
+ *   GET  /oauth/instagram/start    begin Facebook-route Instagram OAuth
  *   GET  /oauth/instagram/callback Meta redirects here with ?code&state
  *   POST /oauth/instagram/result   bridge polls for the connect result
  *   POST /media/ticket             trade a delivery token for an upload ticket
@@ -49,7 +51,7 @@ import {
   purgeExpired,
 } from "./dbAdapter.js";
 import { randomToken, hashToken, hashEquals, scrub, isLoopbackUrl, securityHeaders, RateLimiter } from "./security.js";
-import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES, buildIgLoginAuthUrl, igLoginRedirectUri, runIgLoginExchange } from "./oauth.js";
+import { buildAuthUrl, redirectUri, runOAuthExchange, renderCallbackPage, renderCallbackErrorPage, OAUTH_SCOPES, buildIgLoginAuthUrl, igLoginRedirectUri, runIgLoginExchange, buildUnifiedAuthUrl, unifiedRedirectUri, runUnifiedExchange } from "./oauth.js";
 import { PendingResults, makePickupCode, normalizePickupCode } from "./pending-results.js";
 import { handleUpload, handleServe, handleDelete, sweepExpired, issueUploadTicket, refreshUploadTicket, MAX_MEDIA_BYTES } from "./media.js";
 import { createStorageFromEnv } from "./storage.js";
@@ -57,7 +59,7 @@ import { createRelayHandler } from "./relay.js";
 
 // Keep in sync with backend/package.json and the bridge version
 // (src/version.ts) — CI asserts every version in the repo matches.
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 
 // ---------------------------------------------------------------------------
 // Config — minimal .env loader (same style as the local bridge's config.ts)
@@ -94,6 +96,14 @@ export const config = {
   // setup steps; the Facebook route is unaffected.
   metaIgAppId: process.env.META_IG_APP_ID || "",
   metaIgAppSecret: process.env.META_IG_APP_SECRET || "",
+  // Unified Login (MAIN route): Instagram-Login-Compatible FLB
+  // configuration id (non-secret, required). The app id/secret default
+  // to META_APP_ID / META_APP_SECRET so the config can live in the
+  // existing app; META_UNIFIED_APP_ID / META_UNIFIED_APP_SECRET
+  // override when the config lives in a different app.
+  metaUnifiedConfigId: process.env.META_UNIFIED_CONFIG_ID || "",
+  metaUnifiedAppId: process.env.META_UNIFIED_APP_ID || process.env.META_APP_ID || "",
+  metaUnifiedAppSecret: process.env.META_UNIFIED_APP_SECRET || process.env.META_APP_SECRET || "",
   apiVersion: process.env.META_API_VERSION || "v21.0",
   graphBase: process.env.META_GRAPH_BASE || "https://graph.facebook.com",
   oauthBase: process.env.META_OAUTH_BASE || "https://www.facebook.com",
@@ -247,7 +257,7 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       // --- Public index / health -------------------------------------------
       if (method === "GET" && path === "/health") {
         if (rateLimited(req, res, "general")) return;
-        return sendJson(res, 200, { status: "ok", version: VERSION, storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite", instagram_login_configured: Boolean(config.metaIgAppId && config.metaIgAppSecret) });
+        return sendJson(res, 200, { status: "ok", version: VERSION, storage: (process.env.MEDIA_STORAGE || "local"), db: isPostgres ? "postgres" : "sqlite", instagram_login_configured: Boolean(config.metaIgAppId && config.metaIgAppSecret), unified_login_configured: Boolean(config.metaUnifiedConfigId && config.metaUnifiedAppId && config.metaUnifiedAppSecret) });
       }
       if (method === "GET" && path === "/") {
         if (rateLimited(req, res, "general")) return;
@@ -259,6 +269,8 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
             "GET /health",
             "GET /oauth/instagram/start?return_to=http://127.0.0.1:8791/oauth-result",
             "GET /oauth/instagram/callback",
+            "GET /oauth/unified/start?return_to=http://127.0.0.1:8791/oauth-result",
+            "GET /oauth/unified/callback",
             "GET /oauth/instagram-login/start?return_to=http://127.0.0.1:8791/oauth-result",
             "GET /oauth/instagram-login/callback",
             "POST /oauth/instagram/result",
@@ -277,16 +289,23 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       }
 
       // --- OAuth: start -----------------------------------------------------
-      if (method === "GET" && (path === "/oauth/instagram/start" || path === "/oauth/instagram-login/start")) {
+      if (method === "GET" && (path === "/oauth/instagram/start" || path === "/oauth/instagram-login/start" || path === "/oauth/unified/start")) {
         if (rateLimited(req, res, "oauthStart")) return;
         const igLogin = path.startsWith("/oauth/instagram-login/");
+        const unified = path.startsWith("/oauth/unified/");
+        if (unified && (!config.metaUnifiedConfigId || !config.metaUnifiedAppId || !config.metaUnifiedAppSecret)) {
+          return sendJson(res, 503, {
+            error: "unified_login_not_configured",
+            message: "Unified Login is not set up on this backend yet (META_UNIFIED_CONFIG_ID unset). It needs an Instagram-Login-Compatible Facebook Login for Business configuration in the Meta app (system-user token, never expires, Instagram accounts asset, instagram_basic + instagram_content_publish + instagram_manage_insights), its configuration id in META_UNIFIED_CONFIG_ID, and the redirect URI " + unifiedRedirectUri(config.publicUrl) + " registered exactly. Use the Facebook connection meanwhile.",
+          });
+        }
         if (igLogin && (!config.metaIgAppId || !config.metaIgAppSecret)) {
           return sendJson(res, 503, {
             error: "instagram_login_not_configured",
             message: "Instagram Login is not set up on this backend yet (META_IG_APP_ID / META_IG_APP_SECRET unset). It needs a separate Meta app with the Instagram product (API setup with Instagram login), its Instagram App ID + Secret in the backend env, and the redirect URI " + igLoginRedirectUri(config.publicUrl) + " registered exactly. Use the Facebook connection meanwhile.",
           });
         }
-        if (!igLogin && (!config.metaAppId || !config.metaAppSecret)) {
+        if (!igLogin && !unified && (!config.metaAppId || !config.metaAppSecret)) {
           return sendJson(res, 503, {
             error: "oauth_not_configured",
             message: "META_APP_ID / META_APP_SECRET are not set on this backend. Create a Meta App first (see backend/README.md 'Meta App settings'), then set the env vars and restart.",
@@ -316,10 +335,12 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         // splits it out and verifies it against the stored hash. Meta sees
         // a random bearer for a loopback POST, never an Instagram token.
         const metaState = `${state}.${deliveryToken}`;
-        if (!igLogin && !config.metaConfigId) {
+        if (!igLogin && !unified && !config.metaConfigId) {
           logger("WARN", "META_CONFIG_ID is not set — using the legacy scope dialog (no business-asset selection; portfolio-administered Pages can be missed). Create a Facebook Login for Business configuration and set META_CONFIG_ID. See backend/README.md 'Meta App settings'.");
         }
-        const authUrl = igLogin
+        const authUrl = unified
+          ? buildUnifiedAuthUrl({ oauthBase: config.oauthBase, appId: config.metaUnifiedAppId, configId: config.metaUnifiedConfigId, redirectUri: unifiedRedirectUri(config.publicUrl), state: metaState })
+          : igLogin
           ? buildIgLoginAuthUrl({ igAppId: config.metaIgAppId, redirectUri: igLoginRedirectUri(config.publicUrl), state: metaState })
           : buildAuthUrl({
               oauthBase: config.oauthBase,
@@ -335,8 +356,9 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
       }
 
       // --- OAuth: callback from Meta ----------------------------------------
-      if (method === "GET" && (path === "/oauth/instagram/callback" || path === "/oauth/instagram-login/callback")) {
+      if (method === "GET" && (path === "/oauth/instagram/callback" || path === "/oauth/instagram-login/callback" || path === "/oauth/unified/callback")) {
         const igLogin = path.startsWith("/oauth/instagram-login/");
+        const unified = path.startsWith("/oauth/unified/");
         if (rateLimited(req, res, "oauthCallback")) return;
         const code = u.searchParams.get("code");
         const metaState = u.searchParams.get("state") || "";
@@ -382,7 +404,14 @@ export function createApp({ db, storage, fetchFn = fetch, logger = log, pendingR
         }
         let result;
         try {
-          result = igLogin
+          result = unified
+            ? await runUnifiedExchange(
+                { fetchFn, graphBase: config.graphBase, apiVersion: config.apiVersion,
+                  appId: config.metaUnifiedAppId, appSecret: config.metaUnifiedAppSecret,
+                  redirectUri: unifiedRedirectUri(config.publicUrl), logger },
+                code,
+              )
+            : igLogin
             ? await runIgLoginExchange(
                 { fetchFn, igAppId: config.metaIgAppId, igAppSecret: config.metaIgAppSecret,
                   redirectUri: igLoginRedirectUri(config.publicUrl), apiVersion: config.apiVersion },

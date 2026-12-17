@@ -215,8 +215,9 @@ const CROSS_ASK_NOTE =
   "Before posting, ask the user whether they also want this on their Facebook Page (cross_post_facebook) — never assume either way.";
 
 function crossRouteError(account: Account, cross?: boolean): string | null {
-  if (cross && account.route === "instagram") {
-    return "cross_post_facebook cannot work for this account: it connected with Instagram Login, so no Facebook Page is linked. " +
+  if (cross && account.route !== "facebook") {
+    const how = account.route === "unified" ? "Unified Login" : "Instagram Login";
+    return `cross_post_facebook cannot work for this account: it connected with ${how}, so no Facebook Page is linked. ` +
       "Nothing was posted. Either post to Instagram only (cross_post_facebook=false), or connect the Facebook route in the bridge app first.";
   }
   return null;

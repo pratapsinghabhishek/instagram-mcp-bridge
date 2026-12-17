@@ -263,7 +263,7 @@ test("one-click connect: auth required, success saves account, token never retur
       assert.equal(start.j.ok, true);
       assert.equal(start.j.state, "waiting");
       const auth = new URL(start.j.authUrl);
-      assert.equal(auth.pathname, "/oauth/instagram/start");
+      assert.equal(auth.pathname, "/oauth/unified/start");
       const returnTo = auth.searchParams.get("return_to");
       const deliveryToken = auth.searchParams.get("delivery_token");
       assert.ok(returnTo.startsWith("http://127.0.0.1:") && deliveryToken);

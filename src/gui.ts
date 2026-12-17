@@ -695,24 +695,30 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
 
     if (req.method === "POST" && url.pathname === "/api/connect/start") {
       const connectBody = await readJson(req).catch(() => ({} as Record<string, unknown>));
-      const connectRoute = connectBody.route === "instagram" ? "instagram" : "facebook";
+      const connectRoute = connectBody.route === "instagram" || connectBody.route === "facebook" ? connectBody.route : "unified";
       if (connectPending && (connectPending.state === "starting" || connectPending.state === "waiting")) {
         return sendJson(res, 400, { ok: false, error: "A connection is already in progress. Finish it in the browser tab, or cancel it first." });
       }
-      if (connectRoute === "instagram") {
-        // Preflight: the backend needs separate Instagram app credentials.
-        // If it says not configured, explain instead of opening a dead tab.
+      if (connectRoute === "instagram" || connectRoute === "unified") {
+        // Preflight: the backend needs its Meta configuration for this
+        // route. If it says not configured, explain instead of opening
+        // a dead tab.
         try {
           const backend = (opts.connectOpts?.backend || config.backendUrl).replace(/\/$/, "");
           const ctl = new AbortController();
           const t = setTimeout(() => ctl.abort(), 8000);
           const h = await fetch(`${backend}/health`, { signal: ctl.signal }).finally(() => clearTimeout(t));
           const hj = (await h.json().catch(() => ({}))) as Record<string, unknown>;
-          if (hj.instagram_login_configured === false) {
+          if (connectRoute === "unified" && hj.unified_login_configured === false) {
+            return sendJson(res, 400, { ok: false, error:
+              "Connect Instagram is not set up on the bridge server yet, so this button cannot work today. " +
+              "It needs Meta Unified Login configured on the server (an Instagram-Login-Compatible configuration). " +
+              "Use Connect with Facebook meanwhile — or ask the bridge owner to finish the Unified Login setup." });
+          }
+          if (connectRoute === "instagram" && hj.instagram_login_configured === false) {
             return sendJson(res, 400, { ok: false, error:
               "Instagram Login is not set up on the bridge server yet, so this button cannot work today. " +
-              "It needs a separate Meta app with the Instagram product and its Instagram App ID + Secret on the server. " +
-              "Use Connect with Facebook meanwhile — or ask the bridge owner to finish the Instagram Login setup." });
+              "Use Connect Instagram (the main button) instead." });
           }
         } catch { /* backend waking up — proceed; the start page will explain */ }
       }
@@ -1240,10 +1246,10 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <div id="accounts"><p class="hint">Loading…</p></div></fieldset>
 <div class="msg" id="defaultMsg" aria-live="polite"></div>
 <hr class="sep">
-<p class="sub"><b>Connect with Instagram</b> is the main way: no Facebook account needed, just your Instagram Business/Creator account. <b>Connect with Facebook</b> is optional — add it only if you also want Facebook Page cross-posting or Meta scheduling for reels/photos (that needs your Instagram linked to a Facebook Page you manage).</p>
-<p class="hint">Honest note: an Instagram Login connection cannot see whether your Instagram is linked to Facebook, and it cannot post to a Facebook Page — Page posting always needs the Facebook connection. So the Facebook cross-post toggle below stays disabled until a Facebook-connected account is selected.</p>
-<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Meta says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a Business or Creator account; the Facebook route also needs it linked to a Facebook Page you manage. Your token passes through our server only for the few seconds it takes to reach this PC, is never stored there, and is saved only on this PC — never paste it into any chat.</p>
-<div class="row"><button type="button" class="primary" id="igLoginBtn" onclick="doOneClick('instagram')">Connect with Instagram</button>
+<p class="sub"><b>Connect Instagram</b> is the main way: Meta lets you sign in with Instagram or Facebook, and no Facebook Page is needed — just a professional (Business/Creator) Instagram account. Meta may show a business-portfolio step during sign-in; pick or create the portfolio that owns your Instagram account. <b>Connect with Facebook</b> is optional — add it only if you also want Facebook Page cross-posting (that needs your Instagram linked to a Facebook Page you manage).</p>
+<p class="hint">Honest note: the main Connect Instagram route cannot post to a Facebook Page — Page posting always needs the Facebook connection. So the Facebook cross-post toggle below stays disabled until a Facebook-connected account is selected.</p>
+<p class="hint">Available now for the app team and invited testers. Public access opens after Meta App Review — if Meta says this app is not available to you, you are not invited yet; use “Use your own Meta App” below instead. Your Instagram account must be a professional (Business or Creator) account; the optional Facebook route also needs it linked to a Facebook Page you manage. Your token passes through our server only for the few seconds it takes to reach this PC, is never stored there, and is saved only on this PC — never paste it into any chat.</p>
+<div class="row"><button type="button" class="primary" id="igLoginBtn" onclick="doOneClick('unified')">Connect Instagram</button>
 <button type="button" id="oneClickBtn" onclick="doOneClick('facebook')">Connect with Facebook (optional, for Page cross-post)</button>
 <button type="button" class="ghost" id="oneClickCancel" onclick="cancelOneClick()" style="display:none">Cancel</button></div>
 <div class="msg" id="oneClickMsg" aria-live="polite"></div>
@@ -1538,11 +1544,11 @@ if(j.oauthRedirectUri)document.getElementById('redirectUri').value=j.oauthRedire
 const acc=j.accounts||[];
 document.getElementById('accounts').innerHTML=acc.length?acc.map(a=>
 '<div class="account-row"><label><input type="radio" name="defaultAccount" value="'+esc(a.id)+'"'+(a.is_default?' checked':'')+
-' onchange="setDefaultAccount(this.value)"> <span><b>@'+esc(a.username)+'</b>'+(a.is_default?' <span class="pill">default</span>':'')+' <span class="hint">via '+(a.connection_route==='instagram'?'Instagram Login':'Facebook'+(a.facebook_page?' · Page: '+esc(a.facebook_page):''))+'</span>'+
+' onchange="setDefaultAccount(this.value)"> <span><b>@'+esc(a.username)+'</b>'+(a.is_default?' <span class="pill">default</span>':'')+' <span class="hint">via '+(a.connection_route==='unified'?'Connect Instagram':a.connection_route==='instagram'?'Instagram Login':'Facebook'+(a.facebook_page?' · Page: '+esc(a.facebook_page):''))+'</span>'+
 (a.token_expires_in_days===null?'':a.token_expires_soon?' <span class="pill warn">'+(a.token_expires_in_days<0?'Instagram connection expired — posting will fail until you reconnect':'Instagram connection expires in '+a.token_expires_in_days+' day(s) — reconnect now so posting does not stop')+'</span>':' <span class="hint">token valid for ~'+a.token_expires_in_days+' more days</span>')+
 '</span></label>'+(a.token_expires_soon?'<button type="button" onclick="reconnectIg()">Reconnect Instagram</button>':'')+'</div>').join('')
 :'<p class="hint">No Instagram account is connected yet. Click Connect Instagram below.</p>';
-document.getElementById('postAccount').innerHTML=acc.map(a=>'<option value="'+esc(a.id)+'">@'+esc(a.username)+' ('+(a.connection_route==='instagram'?'Instagram':'Facebook')+')'+(a.is_default?' (default)':'')+'</option>').join('');
+document.getElementById('postAccount').innerHTML=acc.map(a=>'<option value="'+esc(a.id)+'">@'+esc(a.username)+' ('+(a.connection_route==='facebook'?'Facebook':'Instagram')+')'+(a.is_default?' (default)':'')+'</option>').join('');
 const defAcc=acc.find(a=>a.is_default)||acc[0];if(defAcc)document.getElementById('postAccount').value=defAcc.id;renderCrossToggle();
 renderPower(j);
 renderApproval(j);
@@ -1561,10 +1567,10 @@ function oneClickReset(){clearInterval(oneClickTimer);document.getElementById('p
 document.getElementById('oneClickBtn').disabled=false;const igB=document.getElementById('igLoginBtn');if(igB)igB.disabled=false;
 document.getElementById('oneClickCancel').style.display='none';}
 async function doOneClick(route){const msg=document.getElementById('oneClickMsg');const btn=document.getElementById('oneClickBtn');
-const igBtn=document.getElementById('igLoginBtn');const where=route==='instagram'?'Instagram':'Facebook';
+const igBtn=document.getElementById('igLoginBtn');const where=route==='facebook'?'Facebook':route==='instagram'?'Instagram':'Meta (sign in with Instagram or Facebook)';
 const tab=window.open('','_blank');
 btn.disabled=true;if(igBtn)igBtn.disabled=true;msg.className='msg';msg.textContent='Starting… opening '+where+'.';
-const{j}=await api('/api/connect/start',{route:route||'facebook'});
+const{j}=await api('/api/connect/start',{route:route||'unified'});
 if(!j.ok){if(tab)tab.close();oneClickReset();msg.className='msg err';msg.textContent='Could not start: '+(j.error||'unknown error');return;}
 if(tab)tab.location=j.authUrl;
 document.getElementById('oneClickCancel').style.display='';document.getElementById('pickupBox').style.display='';
@@ -1689,10 +1695,10 @@ box.innerHTML=posts.length?posts.map(p=>'<div class="post"><b>'+esc(p.media_type
 :'<p class="ok">Your connection works (no posts to show yet).</p>';}
 function renderCrossToggle(){const cb=document.getElementById('crossPostFb');const hint=document.getElementById('crossPostHint');if(!cb||!hint)return;
 const acc=((state&&state.accounts)||[]).find(a=>a.id===document.getElementById('postAccount').value);
-if(acc&&acc.connection_route!=='instagram'){cb.disabled=false;
+if(acc&&acc.connection_route==='facebook'){cb.disabled=false;
 hint.textContent='Optional, off by default. This account is Facebook-connected'+(acc.facebook_page?' (Page: '+acc.facebook_page+')':'')+', so cross-posting can work. Needs the pages_manage_posts permission — if Facebook refuses, the Instagram post still goes out and the result explains why.';}
 else{cb.disabled=true;cb.checked=false;
-hint.textContent='Disabled: the selected account connected with Instagram Login, which cannot post to a Facebook Page (and cannot even see whether Instagram is linked to Facebook). To cross-post, also use “Connect with Facebook (optional)” above and select that Facebook-connected account here.';}}
+hint.textContent='Disabled: the selected account did not connect with Facebook, so it cannot post to a Facebook Page. To cross-post, also use “Connect with Facebook (optional)” above and select that Facebook-connected account here.';}}
 function askPost(){const f=postFileInput().files[0];
 if(!f){alert('Please choose a file first.');return;}
 const acc=document.getElementById('postAccount');

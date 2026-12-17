@@ -53,8 +53,8 @@ export interface ConnectOptions {
   pollIntervalMs?: number;
   /** Disable backend result polling (direct browser POST only). */
   disablePolling?: boolean;
-  /** "facebook" (default, Page-linked) or "instagram" (Instagram Login, no Facebook account needed). */
-  route?: "facebook" | "instagram";
+  /** "unified" (default main route, no Page needed), "facebook" (Page-linked, cross-post) or "instagram" (legacy Instagram Login). */
+  route?: "facebook" | "instagram" | "unified";
 }
 
 export function deriveAccountId(username: string | null, igUserId: string): string {
@@ -111,7 +111,7 @@ function isStoredAccount(e: unknown): e is Entry {
 export function upsertAccount(
   paths: Paths,
   input: { igUserId: string; igUsername: string | null; accessToken: string; expiresAt: unknown;
-    route?: "facebook" | "instagram"; pageId?: string | null; pageName?: string | null },
+    route?: "facebook" | "instagram" | "unified"; pageId?: string | null; pageName?: string | null },
 ): { id: string; username: string; reconnected: boolean; isFirstAccount: boolean; defaultAccountId: string | null } {
   const cfg = readConfigJson(paths.configPath);
   const rawList = Array.isArray(cfg.accounts) ? cfg.accounts : [];
@@ -123,7 +123,7 @@ export function upsertAccount(
     accounts.push({ id: "default", username: "default", ig_user_id: legacy.igUserId, ig_access_token: legacy.igAccessToken, token_expires_at: null });
     migratedLegacy = true;
   }
-  const route = input.route === "instagram" ? "instagram" : "facebook";
+  const route = input.route === "instagram" || input.route === "unified" ? input.route : "facebook";
   let id = deriveAccountId(input.igUsername, input.igUserId);
   const username = input.igUsername ? String(input.igUsername) : id;
   let existing = accounts.find((a) => isStoredAccount(a) && a.id === id);
@@ -132,8 +132,8 @@ export function upsertAccount(
   // Facebook token is what cross-posting/scheduling need — overwriting
   // one with the other would silently break that. Second entry gets a
   // route suffix; the user picks it for cross-posts.
-  if (existing && (existing.route === "instagram" ? "instagram" : "facebook") !== route) {
-    id = `${id}-${route === "instagram" ? "ig" : "fb"}`;
+  if (existing && (existing.route === "instagram" || existing.route === "unified" ? existing.route : "facebook") !== route) {
+    id = `${id}-${route === "instagram" ? "ig" : route === "unified" ? "uni" : "fb"}`;
     existing = accounts.find((a) => isStoredAccount(a) && a.id === id);
   }
   let reconnected = false;
@@ -144,14 +144,14 @@ export function upsertAccount(
     delete existing.token_ref;
     existing.token_expires_at = validExpiresAt(input.expiresAt);
     existing.username = username;
-    existing.route = input.route === "instagram" ? "instagram" : "facebook";
+    existing.route = route;
     existing.page_id = input.pageId ?? null;
     existing.page_name = input.pageName ?? null;
     existing.ig_user_id = String(input.igUserId);
     reconnected = true;
   } else {
     accounts.push({ id, username, ig_user_id: String(input.igUserId), ig_access_token: input.accessToken, token_expires_at: validExpiresAt(input.expiresAt),
-      route: input.route === "instagram" ? "instagram" : "facebook", page_id: input.pageId ?? null, page_name: input.pageName ?? null });
+      route, page_id: input.pageId ?? null, page_name: input.pageName ?? null });
   }
   cfg.accounts = accounts;
   const isFirstAccount = !hadAccounts && !migratedLegacy;
@@ -229,7 +229,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
       igUsername: data.igUsername ? String(data.igUsername) : null,
       accessToken: String(data.accessToken),
       expiresAt: data.expiresAt ?? (data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : null),
-      route: data.route === "instagram" ? "instagram" : "facebook",
+      route: data.route === "instagram" || data.route === "unified" || data.route === "facebook" ? data.route : (opts.route ?? "unified"),
       pageId: data.pageId ? String(data.pageId) : null,
       pageName: data.pageName ? String(data.pageName) : null,
     });
@@ -360,7 +360,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
   server.listen(port, "127.0.0.1", () => {
     const addr = server.address();
     const actual = typeof addr === "object" && addr ? addr.port : port;
-    const start = new URL(`${backend}/oauth/${opts.route === "instagram" ? "instagram-login" : "instagram"}/start`);
+    const start = new URL(`${backend}/oauth/${opts.route === "instagram" ? "instagram-login" : opts.route === "facebook" ? "instagram" : "unified"}/start`);
     start.searchParams.set("return_to", `http://127.0.0.1:${actual}/oauth-result`);
     start.searchParams.set("delivery_token", deliveryToken);
     log(`Local OAuth listener on http://127.0.0.1:${actual} (loopback only)`);
@@ -373,7 +373,7 @@ export function startConnect(opts: ConnectOptions = {}): Server {
       pollTimer.unref?.();
     }
     if (opts.openBrowser !== false) tryOpenBrowser(start.toString());
-    log(`After approving on ${opts.route === "instagram" ? "Instagram" : "Facebook"}, type the code shown on that page into the bridge app (never share it).`);
+    log(`After approving on ${opts.route === "instagram" ? "Instagram" : opts.route === "facebook" ? "Facebook" : "Meta (Instagram or Facebook)"}, type the code shown on that page into the bridge app (never share it).`);
   });
   (server as Server & { submitPickupCode?: (code: string) => boolean }).submitPickupCode = (code: string) => {
     const clean = String(code || "").trim();

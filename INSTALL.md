@@ -231,9 +231,12 @@ Linux still uses the single program file.
 
 **One-click (app team / invited testers now, public after Meta App
 Review):** double-click the program and click **Connect Instagram**
-in the dashboard (or run `--connect`), then approve your Page and
-Instagram account on Facebook. No Meta App of your own, no token to
-copy.
+in the dashboard (or run `--connect`). Meta lets you sign in with
+Instagram or Facebook — no Facebook Page needed, just a professional
+(Business/Creator) Instagram account; a business-portfolio step may
+appear during sign-in. No Meta App of your own, no token to copy.
+**Connect with Facebook** is optional, only for Facebook Page
+cross-posting.
 
 **Alternative (~10-15 minutes):** run the guided setup and follow it
 step by step:

@@ -300,7 +300,33 @@ Create the app once at https://developers.facebook.com
    a **Facebook Page** — otherwise `/me/accounts` finds no IG account
    and the callback fails with a clear message telling the user what
    to fix.
-8. **Instagram Login route (main connect route, no Facebook needed):**
+8. **Unified Login (MAIN connect route since v1.3.0 — sign in with
+   Instagram or Facebook, no Page needed):** in the same app (it must
+   be business-portfolio-owned with Facebook Login for Business), add
+   product **Facebook Login for Business** → Configurations → Create
+   configuration: **Instagram-Login-Compatible** variation, **system
+   user** access token, token expiration **Never**, asset
+   **Instagram accounts** (required; remove any optional ad account),
+   permissions `instagram_basic` + `instagram_content_publish` +
+   `instagram_manage_insights` (the template may force
+   `instagram_manage_messages` — keep it only if the dashboard
+   insists; trim ads/comments extras). Copy the **Configuration ID**
+   → backend env `META_UNIFIED_CONFIG_ID` (app id/secret default to
+   `META_APP_ID`/`META_APP_SECRET`; set `META_UNIFIED_APP_ID` /
+   `META_UNIFIED_APP_SECRET` only if the configuration lives in a
+   different app), and register the redirect URI exactly:
+   `https://<your-hosting-address>/oauth/unified/callback`.
+   `/health` then reports `unified_login_configured: true`; until
+   then `/oauth/unified/start` answers 503 with these steps. The
+   user's Instagram account must be professional and in a business
+   portfolio; Meta may show a portfolio select/create step during
+   onboarding (creating one may need a Facebook profile — Meta's
+   rules, surfaced to the user as-is). Testers: add them as
+   **Instagram Tester** by username (App roles); they accept in
+   Instagram web → Settings → Apps and websites → Tester invites.
+   Standard Access works in development mode for team/testers;
+   public use needs Advanced Access + Live + Business Verification.
+9. **Instagram Login route (LEGACY, kept for eligible apps):**
    this needs a **separate** Meta app — one app can use Facebook Login
    OR Instagram Login, not both. In that app add the **Instagram**
    product → **API setup with Instagram login** → Business login

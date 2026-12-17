@@ -83,11 +83,12 @@ and is not controlled by the bridge. `bridge_status` reports the mode.
 - Reels via API: **under 90 seconds, under 100 MB**. A longer video must
   be posted from the Instagram app (app allows up to 3 min).
 - Every file: under 100 MB. Caption + hashtags: max 2,200 characters.
-- Needs a **Business or Creator** Instagram account. The main
-  **Connect with Instagram** route needs no Facebook account at all.
-  The optional Facebook route (for Page cross-posting and Meta
-  scheduling) additionally needs the account connected to a Facebook
-  Page you manage. Note: Meta restricts **Story**
+- Needs a professional (**Business or Creator**) Instagram account.
+  The main **Connect Instagram** route (Meta Unified Login) needs no
+  Facebook Page: Meta lets you sign in with Instagram or Facebook,
+  though a business-portfolio step may appear during sign-in. The
+  optional Facebook route (for Page cross-posting) additionally needs
+  the account connected to a Facebook Page you manage. Note: Meta restricts **Story**
   publishing through the API for some Creator accounts even when
   reels/feed work — if a story fails for that reason the bridge says
   so plainly; switch the account to Business in the Instagram app
@@ -454,18 +455,19 @@ the option may not appear on a normal account.
 ## How Instagram connects (one-time setup)
 
 **One-click connect (app team / invited testers now, public after
-Meta App Review):** double-click the program and click **Connect with
-Instagram** in the dashboard (or run `--connect`) — approve on
-Instagram, then type the short code that page shows into the bridge
-app (never share it); no Facebook account, no Meta App of your own,
-no token to copy. **Connect with Facebook** (`--connect --facebook`)
-is optional, only for Facebook Page cross-posting and Meta scheduling
-of reels/photos. Honest limits of the Instagram route: no Facebook
-cross-post (an Instagram Login token cannot post to a Page, and
-cannot even see whether Instagram is linked to Facebook), and no
-Meta `published_at` scheduling for reels/photos (stories still use
-the local queue). If Meta says the app is not available to you, you
-are not invited yet — use the alternative below.
+Meta App Review):** double-click the program and click **Connect
+Instagram** in the dashboard (or run `--connect`) — this is Meta
+Unified Login: sign in with Instagram or Facebook, approve, then type
+the short code that page shows into the bridge app (never share it).
+No Facebook Page, no Meta App of your own, no token to copy. Your
+Instagram account must be professional (Business/Creator) and Meta
+may show a business-portfolio step — pick or create the portfolio
+that owns your Instagram account. **Connect with Facebook**
+(`--connect --facebook`) is optional, only for Facebook Page
+cross-posting. Honest limit of the main route: it cannot post to a
+Facebook Page (that always needs the Facebook connection). If Meta
+says the app is not available to you, you are not invited yet — use
+the alternative below.
 
 **Optional Facebook cross-post:** every posting tool takes
 `cross_post_facebook` (default false). Your AI must ask you first —
@@ -504,9 +506,10 @@ store where possible. Nothing is saved if a check fails; re-running
 needs no App Review and no business documents.
 
 
-**Honest limit:** setup uses the Facebook Login route, so a Facebook
-Page linked to your Instagram account is required. A no-Page
-Instagram Login route may come later.
+**Honest limit:** this alternative setup uses the Facebook Login
+route, so a Facebook Page linked to your Instagram account is
+required. The one-click **Connect Instagram** route above needs no
+Page.
 
 Never paste your token in chat or share it. If it ever leaks, revoke
 it in your Meta App dashboard and run `--setup` again.
@@ -541,7 +544,15 @@ See **backend/README.md** for the full contract.
   `bridge`). Deployed 2026-12-03 via `render.yaml` Blueprint.
   Free-tier note: the service sleeps after 15 min idle and takes ~1 min
   to wake; nothing persistent lives on its disk.
-- **One-click Instagram OAuth:** `GET /oauth/instagram/start` →
+- **One-click Connect (Meta Unified Login, main route):**
+  `GET /oauth/unified/start` → FLB dialog (`prompt=login`, Instagram
+  or Facebook sign-in, no Page) → `GET /oauth/unified/callback`
+  exchanges the code for a Business Integration System User token
+  (never expires), resolves the Instagram account via
+  `/me/assigned_instagram_accounts`, and delivers it exactly like the
+  Facebook route below. Needs `META_UNIFIED_CONFIG_ID` on the backend
+  (503 with setup steps until set).
+- **Facebook-route Instagram OAuth:** `GET /oauth/instagram/start` →
   Meta dialog → `GET /oauth/instagram/callback` exchanges the code for
   a short token, then a 60-day long-lived token, resolves the IG
   account, and delivers the token to the local installer on the user's

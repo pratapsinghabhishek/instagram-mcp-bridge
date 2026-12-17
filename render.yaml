@@ -59,6 +59,18 @@ services:
       # falls back to the legacy scope dialog and warns in logs.
       - key: META_CONFIG_ID
         sync: false
+      # Unified Login (MAIN connect route): Instagram-Login-Compatible
+      # FLB configuration id. Without it /oauth/unified/start is 503.
+      # Register https://ig-bridge-backend.onrender.com/oauth/unified/callback
+      # as a Valid OAuth Redirect URI in the Meta app.
+      - key: META_UNIFIED_CONFIG_ID
+        sync: false
+      # Optional overrides if the unified configuration lives in a
+      # different app than META_APP_ID (unset = reuse META_APP_ID).
+      - key: META_UNIFIED_APP_ID
+        sync: false
+      - key: META_UNIFIED_APP_SECRET
+        sync: false
       - key: META_API_VERSION
         value: v21.0
       # --- Public URL (fill in AFTER the first deploy) ---

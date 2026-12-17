@@ -240,3 +240,63 @@ test("Instagram Login exchange: code -> short -> long -> profile (data wrapper)"
   assert.equal(r.pageId, null);
   assert.ok(r.expiresAt > Date.now());
 });
+
+import { buildUnifiedAuthUrl, unifiedRedirectUri, runUnifiedExchange } from "../src/oauth.js";
+
+test("Unified Login: auth URL is FLB dialog with prompt=login, config_id, NO scope", () => {
+  assert.equal(unifiedRedirectUri("https://bridge.example.com/"), "https://bridge.example.com/oauth/unified/callback");
+  const url = new URL(buildUnifiedAuthUrl({
+    oauthBase: "https://www.facebook.com", appId: "APP123", configId: "CFG42",
+    redirectUri: "https://bridge.example.com/oauth/unified/callback", state: "s.d",
+  }));
+  assert.equal(url.hostname, "www.facebook.com");
+  assert.equal(url.pathname, "/dialog/oauth");
+  assert.equal(url.searchParams.get("client_id"), "APP123");
+  assert.equal(url.searchParams.get("config_id"), "CFG42");
+  assert.equal(url.searchParams.get("redirect_uri"), "https://bridge.example.com/oauth/unified/callback");
+  assert.equal(url.searchParams.get("response_type"), "code");
+  assert.equal(url.searchParams.get("override_default_response_type"), "true");
+  assert.equal(url.searchParams.get("prompt"), "login");
+  assert.equal(url.searchParams.get("state"), "s.d");
+  assert.equal(url.searchParams.get("scope"), null);
+});
+
+test("Unified exchange: code -> system-user token -> assigned Instagram account", async () => {
+  const seen = [];
+  const fetchFn = async (url) => {
+    const u = String(url); seen.push(u);
+    if (u.includes("/oauth/access_token")) {
+      assert.ok(!u.includes("fb_exchange_token"), "no long-lived exchange for system-user token");
+      return { ok: true, status: 200, json: async () => ({ access_token: "SYS_TOKEN", token_type: "bearer" }) };
+    }
+    if (u.includes("/me/assigned_instagram_accounts")) {
+      return { ok: true, status: 200, json: async () => ({ data: [{ id: "17840001", username: "creator.one" }, { id: "17840002", username: "second" }] }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ error: { message: "not mocked " + u } }) };
+  };
+  const r = await runUnifiedExchange(
+    { fetchFn, graphBase: "https://graph.facebook.com", apiVersion: "v21.0", appId: "APP123", appSecret: "SECRET123", redirectUri: "https://bridge.example.com/oauth/unified/callback" },
+    "CODE",
+  );
+  assert.equal(r.route, "unified");
+  assert.equal(r.igUserId, "17840001");
+  assert.equal(r.igUsername, "creator.one");
+  assert.equal(r.pageId, null);
+  assert.equal(r.accessToken, "SYS_TOKEN");
+  assert.equal(r.expiresIn, null);
+  assert.equal(r.expiresAt, null);
+  assert.equal(seen.length, 2);
+});
+
+test("Unified exchange: no assigned account fails with portfolio guidance", async () => {
+  const fetchFn = async (url) => String(url).includes("/oauth/access_token")
+    ? { ok: true, status: 200, json: async () => ({ access_token: "SYS_TOKEN" }) }
+    : { ok: true, status: 200, json: async () => ({ data: [] }) };
+  await assert.rejects(
+    runUnifiedExchange(
+      { fetchFn, graphBase: "https://graph.facebook.com", apiVersion: "v21.0", appId: "APP123", appSecret: "SECRET123", redirectUri: "https://bridge.example.com/oauth/unified/callback" },
+      "CODE",
+    ),
+    /business portfolio/,
+  );
+});

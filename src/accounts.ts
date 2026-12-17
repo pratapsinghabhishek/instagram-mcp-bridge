@@ -52,8 +52,8 @@ export interface Account {
   username: string;
   ig_user_id: string;
   ig_access_token: string;
-  /** How this account connected: Facebook Login (Page-linked) or Instagram Login (no Facebook needed). Legacy entries = facebook. */
-  route?: "facebook" | "instagram";
+  /** How this account connected: Unified Login (main, no Page needed), Facebook Login (Page-linked, cross-post), or legacy Instagram Login. Legacy entries = facebook. */
+  route?: "facebook" | "instagram" | "unified";
   /** Linked Facebook Page (facebook route only) — used for optional cross-posting. */
   page_id?: string | null;
   page_name?: string | null;
@@ -70,8 +70,8 @@ export interface PublicAccount {
   token_expires_in_days: number | null;
   /** True when the expiry is known and within 7 days (or already past) — time to reconnect. */
   token_expires_soon: boolean;
-  /** "facebook" (Page-linked) or "instagram" (Instagram Login, no Facebook). */
-  connection_route: "facebook" | "instagram";
+  /** "unified" (main, no Page), "facebook" (Page-linked) or "instagram" (legacy Instagram Login). */
+  connection_route: "facebook" | "instagram" | "unified";
   /** Linked Facebook Page name for cross-posting, when known. */
   facebook_page: string | null;
 }
@@ -282,7 +282,7 @@ export function getAccounts(): Account[] {
         username: typeof a.username === "string" && a.username.trim() ? a.username.trim() : a.id.trim(),
         ig_user_id: a.ig_user_id.trim(),
         ig_access_token: token,
-        route: a.route === "instagram" ? "instagram" : "facebook",
+        route: a.route === "instagram" || a.route === "unified" ? a.route : "facebook",
         page_id: typeof a.page_id === "string" && a.page_id ? a.page_id : null,
         page_name: typeof a.page_name === "string" && a.page_name ? a.page_name : null,
         token_expires_at:
@@ -295,7 +295,7 @@ export function getAccounts(): Account[] {
     if (raw.some(isValidAccountEntry)) return [];
   }
   if (config.igUserId && config.igAccessToken) {
-    return [{ id: LEGACY_ACCOUNT_ID, username: LEGACY_ACCOUNT_ID, ig_user_id: config.igUserId, ig_access_token: config.igAccessToken, token_expires_at: null }];
+    return [{ id: LEGACY_ACCOUNT_ID, username: LEGACY_ACCOUNT_ID, ig_user_id: config.igUserId, ig_access_token: config.igAccessToken, route: "facebook", token_expires_at: null }];
   }
   return [];
 }
@@ -316,7 +316,7 @@ export function listAccountsPublic(): PublicAccount[] {
   return getAccounts().map((a) => {
     const exp = tokenExpiryInfo(a);
     return { id: a.id, username: a.username, is_default: a.id === def, token_expires_in_days: exp.days, token_expires_soon: exp.soon,
-      connection_route: a.route === "instagram" ? "instagram" : "facebook", facebook_page: a.page_name ?? null };
+      connection_route: a.route === "instagram" || a.route === "unified" ? a.route : "facebook", facebook_page: a.page_name ?? null };
   });
 }
 

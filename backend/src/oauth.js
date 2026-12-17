@@ -410,8 +410,89 @@ ${BRAND_HEADER}<h1 class="err">${escapeHtmlText(title)}</h1>
 </body></html>`;
 }
 
+
 // ---------------------------------------------------------------------------
-// Instagram API with Instagram Login (no Facebook account/Page needed).
+// Meta Unified Login (MAIN connect route since v1.3.0).
+//
+// Meta retired "Instagram API with Instagram Login" for new apps and
+// pushes Unified Login: a Facebook Login for Business (FLB) dialog with
+// an Instagram-Login-Compatible configuration. `prompt=login` makes the
+// dialog offer BOTH "Continue with Instagram" and Facebook sign-in, so a
+// creator with no Facebook account and no Page can connect. The config
+// (created in the Meta dashboard, id in META_UNIFIED_CONFIG_ID) carries
+// the permissions + the required Instagram-account asset, so NO `scope`
+// parameter is sent. The code exchange returns a Business Integration
+// System User token: graph.facebook.com host (same as the Facebook
+// route, so resumable upload / publishing / insights all work), set to
+// never expire in the config — there is NO long-lived exchange step.
+// /me is the system user; the granted Instagram account(s) come from
+// /me/assigned_instagram_accounts. The Instagram account must be
+// professional (Business/Creator) and live in a business portfolio;
+// Meta may show a portfolio select/create step during onboarding.
+// Redirect URI must be registered exactly:
+//   <BACKEND_PUBLIC_URL>/oauth/unified/callback
+// ---------------------------------------------------------------------------
+export function unifiedRedirectUri(publicUrl) {
+  return `${String(publicUrl).replace(/\/$/, "")}/oauth/unified/callback`;
+}
+
+export function buildUnifiedAuthUrl({ oauthBase, appId, configId, redirectUri: redirect, state }) {
+  const u = new URL(`${oauthBase.replace(/\/$/, "")}/dialog/oauth`);
+  u.searchParams.set("client_id", appId);
+  u.searchParams.set("config_id", configId);
+  u.searchParams.set("redirect_uri", redirect);
+  u.searchParams.set("response_type", "code");
+  u.searchParams.set("override_default_response_type", "true");
+  // prompt=login is what surfaces the Instagram-or-Facebook choice.
+  u.searchParams.set("prompt", "login");
+  u.searchParams.set("state", state);
+  return u.toString();
+}
+
+export async function runUnifiedExchange({ fetchFn, graphBase, apiVersion, appId, appSecret, redirectUri: redirect, logger }, code) {
+  // Code -> Business Integration System User token (never expires when
+  // the config says so; expires_in is normally absent).
+  const tok = await graphGet({
+    fetchFn, graphBase, apiVersion,
+    path: "/oauth/access_token",
+    params: { client_id: appId, client_secret: appSecret, redirect_uri: redirect, code },
+  });
+  if (!tok.access_token) throw new Error("Meta did not return an access token for the code.");
+  const accessToken = tok.access_token;
+  // Discovery: /me is the system user, not a person.
+  const json = await graphGet({
+    fetchFn, graphBase, apiVersion,
+    path: "/me/assigned_instagram_accounts",
+    params: { fields: "id,username", access_token: accessToken, limit: "100" },
+  });
+  const accounts = (Array.isArray(json.data) ? json.data : []).filter((a) => a?.id);
+  if (accounts.length === 0) {
+    if (logger) logger("WARN", "unified oauth discovery: no assigned Instagram accounts", { accountsCount: 0 });
+    throw new Error(
+      "Meta approved the login but did not assign any Instagram account to the bridge. " +
+        "Check three things, then try again: (1) your Instagram account is a professional (Business or Creator) account, " +
+        "(2) it belongs to a business portfolio — if Meta showed a portfolio step, select or create the portfolio that owns your Instagram account, " +
+        "and (3) in the approval screen you selected your Instagram account. No Facebook Page is needed for this route.",
+    );
+  }
+  // First assigned account (same first-match rule as the Facebook route;
+  // a multi-account picker is future work, not silent guessing).
+  const ig = accounts[0];
+  return {
+    route: "unified",
+    igUserId: String(ig.id),
+    igUsername: ig.username ?? null,
+    pageId: null,
+    pageName: null,
+    accessToken,
+    expiresIn: tok.expires_in ?? null,
+    expiresAt: tok.expires_in ? Date.now() + tok.expires_in * 1000 : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Instagram API with Instagram Login (LEGACY route, kept for apps that
+// already have it; new apps cannot use it — Unified Login above is main). (no Facebook account/Page needed).
 // Separate Instagram App ID + Secret from the Meta dashboard (Instagram
 // product -> API setup with Instagram login). NOTE (Dec 2026): Meta made
 // this legacy for new apps and pushes Unified Login; existing/eligible
