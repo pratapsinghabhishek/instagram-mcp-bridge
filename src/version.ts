@@ -10,3 +10,5 @@ export const BRIDGE_VERSION = "1.2.0";
 
 // v1.2.0 retrigger: macOS x64 runner was not acquired in Desktop #17 (infra).
 // Desktop #18 also stalled on macOS x64 runner acquisition; retriggering.
+// Desktop #19: macOS arm64 runner not acquired; retriggering once more.
+// Desktop #20 retrigger 2026-12-17: macOS runner capacity retry for v1.2.0 release.
