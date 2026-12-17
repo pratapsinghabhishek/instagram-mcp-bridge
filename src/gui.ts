@@ -132,6 +132,8 @@ export interface GuiOptions {
   /** One-click connect seams (tests: fake backend / temp paths). */
   connectOpts?: Pick<ConnectOptions, "backend" | "port" | "envPath" | "configPath">;
   connectFn?: typeof startConnect;
+  /** Opens a URL in the system browser (tests inject a recorder). */
+  openExternalFn?: (url: string) => void;
   /** One-click connect wait limit (default 10 minutes). */
   connectTimeoutMs?: number;
   /** Clean-uninstall seams (tests: fake credential-store deletion). */
@@ -198,6 +200,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
     timer: NodeJS.Timeout | null;
     result: { username: string; reconnected: boolean } | null;
     error: string | null;
+    authUrl: string | null;
   } | null = null;
   function stopConnectListener(): void {
     if (!connectPending) return;
@@ -722,7 +725,7 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
           }
         } catch { /* backend waking up — proceed; the start page will explain */ }
       }
-      const pending: NonNullable<typeof connectPending> = { state: "starting", server: null, timer: null, result: null, error: null };
+      const pending: NonNullable<typeof connectPending> = { state: "starting", server: null, timer: null, result: null, error: null, authUrl: null };
       connectPending = pending;
       const ready = new Promise<string>((resolve, reject) => {
         const fn = opts.connectFn ?? startConnect;
@@ -765,6 +768,13 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       } catch {
         return sendJson(res, 400, { ok: false, error: pending.error ?? "The bridge could not start the connection. Please try again." });
       }
+      pending.authUrl = authUrl;
+      // Open the approval page in the SYSTEM browser from here. The
+      // Tauri webview silently drops target="_blank"/window.open in
+      // some WebView2 builds (live failure 2026-12-17: the "Open the
+      // approval page" link did nothing), so the dashboard must not
+      // rely on webview new-window handling for this step.
+      (opts.openExternalFn ?? tryOpenBrowser)(authUrl);
       pending.timer = setTimeout(() => {
         if (connectPending !== pending || pending.state !== "waiting") return;
         pending.state = "error";
@@ -773,6 +783,24 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       }, opts.connectTimeoutMs ?? 10 * 60_000);
       pending.timer.unref?.();
       return sendJson(res, 200, { ok: true, state: "waiting", authUrl });
+    }
+    if (req.method === "POST" && url.pathname === "/api/connect/open") {
+      // Re-open the approval page (user closed the tab / browser did
+      // not come forward). URL comes from server state, never client.
+      if (!connectPending?.authUrl || connectPending.state !== "waiting") {
+        return sendJson(res, 400, { ok: false, error: "No approval page is waiting. Click Connect Instagram to start again." });
+      }
+      (opts.openExternalFn ?? tryOpenBrowser)(connectPending.authUrl);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && url.pathname === "/api/open-external") {
+      const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+      const target = String(body.url ?? "");
+      if (!isAllowedExternalUrl(target)) {
+        return sendJson(res, 400, { ok: false, error: "That link cannot be opened from the dashboard." });
+      }
+      (opts.openExternalFn ?? tryOpenBrowser)(target);
+      return sendJson(res, 200, { ok: true });
     }
     if (req.method === "GET" && url.pathname === "/api/connect/status") {
       if (!connectPending) return sendJson(res, 200, { ok: true, state: "idle" });
@@ -1115,6 +1143,19 @@ export function startGui(opts: GuiOptions = {}): Promise<GuiHandle> {
       resolve({ server, url, token, port, close });
     });
   });
+}
+
+/** Hosts the dashboard may ask the OS to open (help/approval links). */
+export function isAllowedExternalUrl(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== "https:") return false;
+  const host = u.hostname.toLowerCase();
+  return [
+    "facebook.com", "www.facebook.com", "business.facebook.com",
+    "developers.facebook.com", "instagram.com", "www.instagram.com",
+    "github.com", "ig-bridge-backend.onrender.com",
+  ].includes(host);
 }
 
 function tryOpenBrowser(url: string): void {
@@ -1508,6 +1549,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:20px 0}
 <script>
 const T=new URLSearchParams(location.search).get('t')||'';
 let state=null, pickIndex=null, allowUpgradeFailure=false, postTab='reel';
+// External links: ask the sidecar to open them in the system browser.
+// The Tauri webview drops some target="_blank" clicks silently, so
+// never rely on webview new-window handling. In a plain browser tab
+// this still works (the sidecar opens the OS default browser).
+document.addEventListener('click',function(e){const a=e.target.closest&&e.target.closest('a[target="_blank"]');if(!a||!a.href)return;e.preventDefault();api('/api/open-external',{url:a.href}).catch(function(){});});
 async function api(path,body){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),20000);
 let r;try{r=await fetch(path,{method:body===undefined?'GET':'POST',signal:ctl.signal,
 headers:{'Content-Type':'application/json','X-Gui-Token':T},body:body===undefined?undefined:JSON.stringify(body)});}finally{clearTimeout(timer);}
@@ -1568,15 +1614,15 @@ document.getElementById('oneClickBtn').disabled=false;const igB=document.getElem
 document.getElementById('oneClickCancel').style.display='none';}
 async function doOneClick(route){const msg=document.getElementById('oneClickMsg');const btn=document.getElementById('oneClickBtn');
 const igBtn=document.getElementById('igLoginBtn');const where=route==='facebook'?'Facebook':route==='instagram'?'Instagram':'Meta (sign in with Instagram or Facebook)';
-const tab=window.open('','_blank');
-btn.disabled=true;if(igBtn)igBtn.disabled=true;msg.className='msg';msg.textContent='Starting… opening '+where+'.';
+btn.disabled=true;if(igBtn)igBtn.disabled=true;msg.className='msg';msg.textContent='Starting… opening '+where+' in your browser.';
 const{j}=await api('/api/connect/start',{route:route||'unified'});
-if(!j.ok){if(tab)tab.close();oneClickReset();msg.className='msg err';msg.textContent='Could not start: '+(j.error||'unknown error');return;}
-if(tab)tab.location=j.authUrl;
+if(!j.ok){oneClickReset();msg.className='msg err';msg.textContent='Could not start: '+(j.error||'unknown error');return;}
 document.getElementById('oneClickCancel').style.display='';document.getElementById('pickupBox').style.display='';
-msg.innerHTML='Waiting for your approval on '+where+'… approve in the new tab. '+
-'The first load can take up to a minute — please keep this dashboard open.'+
-(tab?'':' <a href="'+esc(j.authUrl)+'" target="_blank" rel="noopener">Open the approval page</a>');
+msg.innerHTML='Waiting for your approval on '+where+'… approve in your browser. '+
+'The first load can take up to a minute — please keep this dashboard open. '+
+'No browser tab? <button type="button" class="ghost" onclick="openApproval()">Open the approval page</button> '+
+'<button type="button" class="ghost" onclick="copyApproval()">Copy approval link</button>';
+window.__approvalUrl=j.authUrl;
 clearInterval(oneClickTimer);
 oneClickTimer=setInterval(async()=>{const s=await api('/api/connect/status');
 if(s.j.state==='waiting'||s.j.state==='starting')return;
@@ -1591,6 +1637,8 @@ const t=document.getElementById('tokenPasteDetails');if(t)t.open=true;
 const el=document.getElementById('token');if(el){el.scrollIntoView({behavior:'smooth',block:'center'});el.focus();}}
 function cancelledMsg(){return 'Cancelled — nothing was saved. You can close the Facebook tab. '+
 'Already have a token from the Facebook tab? <button type="button" class="ghost" onclick="showTokenPaste()">Paste a token instead</button>';}
+async function openApproval(){const{j}=await api('/api/connect/open',{});if(!j.ok)alert(j.error||'Could not open the approval page.');}
+function copyApproval(){if(window.__approvalUrl)navigator.clipboard.writeText(window.__approvalUrl);}
 async function submitPickup(){const code=document.getElementById('pickupCode').value.trim();
 const m=document.getElementById('pickupMsg');if(!code){m.className='msg err';m.textContent='Type the code shown on the approval page.';return;}
 const{j}=await api('/api/connect/code',{code});
