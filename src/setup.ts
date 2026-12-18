@@ -40,11 +40,12 @@
 import { createInterface } from "node:readline";
 import { createServer, type Server } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { configDir, config } from "./config.js";
 import { upsertEnvFile } from "./env-file.js";
 import { upsertAccount } from "./connect.js";
+import { tryOpenUrl } from "./open-url.js";
+export { tryOpenUrl };
 import { migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
 
 export const SETUP_PERMISSIONS = [
@@ -457,13 +458,6 @@ export function newOAuthState(): string {
   return randomBytes(24).toString("hex");
 }
 
-export function tryOpenUrl(url: string): void {
-  const [file, argv] =
-    process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] :
-    process.platform === "darwin" ? ["open", [url]] :
-    ["xdg-open", [url]];
-  execFile(file as string, argv as string[], () => { /* printed URL is the fallback */ });
-}
 
 const STEP_TEXT = {
   intro: [

@@ -29,11 +29,11 @@
 import { createServer, type Server } from "node:http";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { configDir, config, ensureParentDir } from "./config.js";
 import { upsertEnvFile } from "./env-file.js";
 import { migratePlaintextTokens, setForceTokenMigration } from "./accounts.js";
+import { tryOpenUrl as tryOpenBrowser } from "./open-url.js";
 
 export interface ConnectOptions {
   backend?: string;
@@ -161,13 +161,6 @@ export function upsertAccount(
   return { id, username, reconnected, isFirstAccount, defaultAccountId: (cfg.default_account_id as string) ?? null };
 }
 
-function tryOpenBrowser(url: string): void {
-  const [file, argv] =
-    process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] :
-    process.platform === "darwin" ? ["open", [url]] :
-    ["xdg-open", [url]];
-  execFile(file as string, argv as string[], () => { /* printed URL is the fallback */ });
-}
 
 export function startConnect(opts: ConnectOptions = {}): Server {
   const backend = (opts.backend || config.backendUrl).replace(/\/$/, "");

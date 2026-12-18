@@ -52,7 +52,6 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { execFile } from "node:child_process";
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { configDir, config, configJsonPath, isSingleExecutable } from "./config.js";
@@ -89,6 +88,7 @@ import { getSharedRelay, RelayClient, type RelayOptions } from "./relay.js";
 import { isBridgeEnabled, setBridgeEnabled, bridgePowerStatus, BRIDGE_OFF_ERROR } from "./power.js";
 import { buildLocalAiInfo } from "./local-ai.js";
 import { BRIDGE_VERSION } from "./version.js";
+import { tryOpenUrl as tryOpenBrowser } from "./open-url.js";
 import { sanitizeForOutput } from "./sanitize.js";
 import {
   getPendingTransfer, getTransferAudit, approveTransfer, denyTransfer,
@@ -1158,13 +1158,6 @@ export function isAllowedExternalUrl(raw: string): boolean {
   ].includes(host);
 }
 
-function tryOpenBrowser(url: string): void {
-  const [file, argv] =
-    process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] :
-    process.platform === "darwin" ? ["open", [url]] :
-    ["xdg-open", [url]];
-  execFile(file as string, argv as string[], () => { /* printed URL is the fallback */ });
-}
 
 const UNINSTALL_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Uninstall — Instagram Posting MCP Bridge</title>
