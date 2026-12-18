@@ -8,3 +8,5 @@
  */
 export const BRIDGE_VERSION = "1.3.2";
 
+
+// v1.3.2 retrigger: macOS arm64 runner capacity retry.
