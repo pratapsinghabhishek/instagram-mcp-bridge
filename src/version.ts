@@ -6,7 +6,7 @@
  * package.json, desktop/src-tauri/Cargo.toml and tauri.conf.json —
  * CI asserts all of them match (.github/workflows/desktop.yml).
  */
-export const BRIDGE_VERSION = "1.3.2";
+export const BRIDGE_VERSION = "1.3.3";
 
 
-// v1.3.2 retrigger: macOS arm64 runner capacity retry.
+// v1.3.3: ChatGPT tools metadata (title/annotations/securitySchemes).

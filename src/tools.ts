@@ -774,8 +774,21 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     handler: (args: any) => Promise<{ content: { type: "text"; text: string }[] }>,
   ): void => {
-    (server.tool as (...a: unknown[]) => unknown)(
-      name, description, schema, annotations,
+    const title = name.split("_").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    const fullAnnotations = {
+      title,
+      readOnlyHint: annotations.readOnlyHint,
+      destructiveHint: !annotations.readOnlyHint,
+      idempotentHint: annotations.readOnlyHint,
+      openWorldHint: false,
+    };
+    const register = typeof server.registerTool === "function"
+      ? (cb: unknown) => (server.registerTool as (...a: unknown[]) => unknown)(name, {
+          title, description, inputSchema: schema, annotations: fullAnnotations,
+          _meta: { securitySchemes: [{ type: "oauth2", scopes: ["mcp"] }] },
+        }, cb)
+      : (cb: unknown) => (server.tool as (...a: unknown[]) => unknown)(name, description, schema, fullAnnotations, cb);
+    register(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       async (args: any) => {
         ctx.poke();
