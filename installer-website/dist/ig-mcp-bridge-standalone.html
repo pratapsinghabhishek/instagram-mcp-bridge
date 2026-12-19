@@ -1266,6 +1266,59 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
   .nav { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ===== Premium upgrade layer (19 Dec 2026) — design only ===== */
+:root{--radius:18px}
+body{background:
+ radial-gradient(900px 500px at 85% -10%,rgba(122,63,242,.20),transparent 60%),
+ radial-gradient(800px 480px at -10% 20%,rgba(214,41,118,.14),transparent 60%),
+ radial-gradient(700px 500px at 60% 110%,rgba(247,119,55,.10),transparent 60%),
+ var(--bg);background-attachment:fixed}
+.sidebar{background:linear-gradient(180deg,#0d1020,#0a0d18 60%,#120e22);backdrop-filter:blur(14px)}
+.brand-mark svg{filter:drop-shadow(0 6px 18px rgba(214,41,118,.45));transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+.brand:hover .brand-mark svg{transform:rotate(-6deg) scale(1.06)}
+.nav-btn{transition:all .25s ease;border-radius:12px}
+.nav-btn:hover{transform:translateX(3px)}
+.nav-btn[aria-current="page"]{background:linear-gradient(90deg,rgba(122,63,242,.28),rgba(214,41,118,.20));box-shadow:inset 0 0 0 1px rgba(214,41,118,.35)}
+.topbar{backdrop-filter:blur(16px) saturate(1.4)}
+.hero{position:relative;padding:clamp(1.4rem,3vw,2.6rem);border-radius:26px;overflow:hidden;
+ background:linear-gradient(150deg,rgba(122,63,242,.16),rgba(214,41,118,.10) 45%,rgba(247,119,55,.08)),var(--surface);
+ border:1px solid var(--border);box-shadow:var(--shadow-lg)}
+.hero::before{content:"";position:absolute;inset:-40% -20% auto auto;width:560px;height:560px;border-radius:50%;
+ background:radial-gradient(circle,rgba(214,41,118,.35),transparent 65%);filter:blur(30px);pointer-events:none;
+ animation:heroGlow 9s ease-in-out infinite alternate}
+@keyframes heroGlow{from{transform:translate(0,0) scale(1)}to{transform:translate(-70px,50px) scale(1.15)}}
+.hero h1{font-size:clamp(2.2rem,4.6vw,3.6rem);font-weight:850;letter-spacing:-.035em;
+ background:linear-gradient(92deg,var(--text) 30%,#c084fc 55%,#f472b6 75%,#fb923c);
+ -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero .lead{font-size:1.08rem;max-width:56ch}
+.card,.panel,.wizard,.approval-card,.ready-card{border-radius:var(--radius);
+ background:linear-gradient(165deg,var(--surface),var(--surface-2));
+ transition:transform .3s cubic-bezier(.2,.8,.2,1),box-shadow .3s ease,border-color .3s ease}
+.card:hover,.flow-step:hover{transform:translateY(-4px);box-shadow:var(--shadow-lg);border-color:rgba(214,41,118,.45)}
+.flow-step{transition:transform .3s cubic-bezier(.2,.8,.2,1),box-shadow .3s ease}
+.flow-step .num,.learn-num{background:var(--grad);color:#fff;box-shadow:0 6px 16px rgba(214,41,118,.4)}
+.btn{border-radius:999px;font-weight:700;transition:all .25s cubic-bezier(.2,.8,.2,1)}
+.btn-primary{background-size:180% 180%;animation:gradShift 6s ease infinite;box-shadow:0 10px 28px rgba(214,41,118,.4)}
+.btn-primary:hover{transform:translateY(-2px) scale(1.02);box-shadow:0 16px 36px rgba(214,41,118,.5)}
+@keyframes gradShift{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+.badge{border-radius:999px;font-weight:650}
+.section-head h2{font-size:clamp(1.7rem,3vw,2.4rem);font-weight:820;letter-spacing:-.03em}
+.eyebrow{text-transform:uppercase;letter-spacing:.14em;font-weight:800;
+ background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.os-card{border-radius:18px;transition:all .25s ease}
+.os-card:hover{transform:translateY(-3px)}
+.os-card.is-selected{border-color:var(--accent);box-shadow:0 12px 30px rgba(214,41,118,.25)}
+.progress-fill{background:var(--grad);transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.stepper .dot{transition:all .3s ease}
+.stepper .is-active .dot{background:var(--grad);color:#fff;box-shadow:0 6px 16px rgba(214,41,118,.45);transform:scale(1.12)}
+details.acc{border-radius:16px;transition:border-color .25s ease}
+details.acc:hover{border-color:rgba(214,41,118,.4)}
+html.reveal-ready .reveal{transform:translateY(22px);transition:opacity .7s ease,transform .7s cubic-bezier(.2,.8,.2,1)}
+.switch{transition:all .3s ease}
+a{transition:color .2s ease}
+@media (max-width:760px){.hero{padding:1.3rem;border-radius:20px}.hero h1{font-size:2.05rem}.btn{width:100%;justify-content:center}}
+@media (prefers-reduced-motion:reduce){.hero::before,.btn-primary{animation:none}*{transition-duration:.01ms!important}}
+
 </style>
 </head>
 <body>
@@ -1328,7 +1381,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
       <div class="sidebar-foot">
         <div class="sb-status">
           <span class="sb-dot" aria-hidden="true"></span>
-          <span>Installer: <strong>v1.0.0 available</strong></span>
+          <span>Installer: <strong>v1.3.3 available</strong></span>
         </div>
         <p class="sb-note">Made by Abhishek, a student. Free, open source, MIT licensed.</p>
         <div class="sb-links">
@@ -1347,7 +1400,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
           <strong id="view-title">Overview</strong>
         </div>
         <div class="topbar-right">
-          <span class="badge badge-warn"><svg class="ic"><use href="#i-clock"/></svg> Installer not published yet</span>
+          <span class="badge badge-ok"><svg class="ic"><use href="#i-check"/></svg> v1.3.3 available</span>
           <a class="icon-link" href="https://github.com/pratapsinghabhishek" target="_blank" rel="noopener noreferrer" aria-label="GitHub profile (opens in a new tab)"><svg class="ic"><use href="#i-github"/></svg></a>
           <a class="icon-link" href="https://www.instagram.com/stud.playz" target="_blank" rel="noopener noreferrer" aria-label="Instagram @stud.playz (opens in a new tab)"><svg class="ic"><use href="#i-instagram"/></svg></a>
           <button type="button" class="icon-link" id="theme-toggle" aria-label="Switch to dark theme">
@@ -1380,7 +1433,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
         </nav>
 
         <!-- ============ 1. HERO (Overview) ============ -->
-        <div class="card" style="margin-bottom:1rem"><strong>PC only — mobile pe install nahi hoga.</strong> Ye website mobile pe padhne ke liye theek dikhti hai, par bridge sirf Windows / macOS / Linux PC pe chalega. Mobile pe terminal nahi milta, local server nahi chalta, aur full system control nahi milta — isiliye install PC pe hi karna hai, mobile se sirf steps padh sakte ho.</div>
+        <div class="card" style="margin-bottom:1rem"><strong>PC only — this cannot be installed on a phone.</strong> This website is readable on mobile, but the bridge runs only on a Windows, macOS, or Linux PC. Phones have no terminal, cannot run a local server, and do not offer full system control — so please install it on your PC. On mobile, you can only read the steps.</div>
         <section class="section is-active" id="hero" data-view="overview" aria-labelledby="hero-title">
           <div class="hero">
             <div class="hero-copy">
@@ -1438,8 +1491,8 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
           <div class="section-block">
             <h2 class="h-sm">Where things stand today</h2>
             <div class="grid grid-4">
-              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 12 tools</h3><p>The MCP server and its 12 tools are written and tested.</p></div>
-              <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.0.0</h3><p>Single-file downloads are published on GitHub. Unsigned on Windows; self-signed certificate. SmartScreen / Gatekeeper may still warn.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Bridge with 14 tools</h3><p>The MCP server and its 14 tools are written and tested.</p></div>
+              <div class="card mini-card reveal"><span class="badge badge-ok">Available</span><h3>Installer v1.3.3</h3><p>Desktop app for Windows and macOS, published on GitHub. Not code-signed, so SmartScreen / Gatekeeper will warn on first install — verify the SHA-256 checksum and GPG signature first. Never import a certificate.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-ok">Built</span><h3>Startup mode tool</h3><p><code>set_startup_mode</code> is built and tested. Your AI can switch modes any time, after your Yes.</p></div>
               <div class="card mini-card reveal"><span class="badge badge-warn">Not done yet</span><h3>Scans</h3><p>VirusTotal and Defender scans will be run before release.</p></div>
             </div>
@@ -1451,7 +1504,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
           <div class="section-head">
             <p class="eyebrow">Setup</p>
             <h2 id="wizard-title">Download wizard</h2>
-            <p class="section-sub">Five steps: pick your system, make it trust us, download, connect Instagram, connect your AI.</p>
+            <p class="section-sub">Five steps: pick your system, verify the download, download, connect Instagram, connect your AI. Honest note: one-click connect works now for the app team and invited testers; public access opens after Meta App Review, so other users do a guided setup with their own Meta App (about 10-15 minutes) in step 4.</p>
           </div>
 
           <div class="wizard" id="wizard-box">
@@ -1463,7 +1516,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
               <div class="progress" role="progressbar" aria-label="Setup progress" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1" id="wizard-progress"><span class="progress-fill" id="wizard-progress-fill"></span></div>
               <ol class="stepper" id="wizard-stepper">
                 <li><button type="button" data-step-btn="1" class="is-active" aria-label="Step 1: Choose your system"><span class="dot">1</span><span class="lbl">System</span></button></li>
-                <li><button type="button" data-step-btn="2" aria-label="Step 2: Trust step"><span class="dot">2</span><span class="lbl">Trust</span></button></li>
+                <li><button type="button" data-step-btn="2" aria-label="Step 2: Verify step"><span class="dot">2</span><span class="lbl">Verify</span></button></li>
                 <li><button type="button" data-step-btn="3" aria-label="Step 3: Download"><span class="dot">3</span><span class="lbl">Download</span></button></li>
                 <li><button type="button" data-step-btn="4" aria-label="Step 4: Connect Instagram"><span class="dot">4</span><span class="lbl">Instagram</span></button></li>
                 <li><button type="button" data-step-btn="5" aria-label="Step 5: Connect your AI"><span class="dot">5</span><span class="lbl">AI</span></button></li>
@@ -1503,79 +1556,27 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
 
               <!-- Step 2 -->
               <div class="step-panel" data-step="2">
-                <h3 tabindex="-1">One trust step for <span data-os-name>Windows</span></h3>
+                <h3 tabindex="-1">Verify before you run <span data-os-name>Windows</span></h3>
                 <div class="callout callout-warn">
                   <svg class="ic callout-icon"><use href="#i-alert"/></svg>
                   <div>
                     <strong>Please read this before you download.</strong>
-                    <p>This bridge is made by a single student, we don't have money for a certificate, so you have to do one step before download so your OS can trust and approve our software.</p>
+                    <p>This bridge is made by a single student with no money for a paid signing certificate, so the program is unsigned and your system will warn you. That warning is expected — but only run the file after the checksum check below matches.</p>
+                    <p><strong>Do not import any self-signed certificate into your trusted root store.</strong> We used to describe that step; we removed it. It is a big trust decision, it does not remove the SmartScreen/Gatekeeper warning, and you should never do it for a small tool like this. The checksum + GPG signature are the checks that matter.</p>
+                    <p><strong>Download only from official sources</strong> — our GitHub Release or TubeMarket listing. Never from a file-sharing link, DM, ad, or re-upload site. A modified copy cannot be fully prevented for an unsigned app; the checksum and signature below are your proof the file is genuine.</p>
                   </div>
                 </div>
-
-                <div class="os-block" data-os="windows">
-                  <ol class="num-list">
-                    <li>
-                      <h4>Open the Windows trust window</h4>
-                      <p>Press <kbd>Win</kbd> + <kbd>R</kbd>, paste this and press Enter. It opens the Windows certificate manager.</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-win-1"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-win-1"><code>certmgr.msc</code></pre></div>
-                    </li>
-                    <li>
-                      <h4>Import the bridge certificate</h4>
-                      <p>Open PowerShell as Administrator (right-click the Start button, then Terminal (Admin)) and run:</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-win-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-win-2"><code>Import-Certificate -FilePath "$HOME\Downloads\instagram-mcp-bridge-code-signing.crt" -CertStoreLocation Cert:\LocalMachine\Root</code></pre></div>
-                      <p class="hint">Download the certificate file first from the v1.0.0 release page, then run this.</p>
-                    </li>
-                    <li>
-                      <h4>Close the window</h4>
-                      <p>Windows will then trust the bridge certificate on this PC only. Other PCs need the same step.</p>
-                    </li>
-                  </ol>
-                </div>
-
-                <div class="os-block" data-os="macos">
-                  <ol class="num-list">
-                    <li>
-                      <h4>Open Keychain Access, the Mac trust window</h4>
-                      <p>Open Terminal and run:</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-mac-1"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-mac-1"><code>open -a "Keychain Access"</code></pre></div>
-                    </li>
-                    <li>
-                      <h4>Add the certificate as trusted</h4>
-                      <p>Run this in Terminal. Your Mac will ask for your password.</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-mac-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-mac-2"><code>sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$HOME/Downloads/instagram-mcp-bridge-code-signing.crt"</code></pre></div>
-                      <p class="hint">Download the certificate file first from the v1.0.0 release page, then run this.</p>
-                    </li>
-                    <li>
-                      <h4>Set it to Always Trust</h4>
-                      <p>In Keychain Access, find the bridge certificate, double-click it and set "When using this certificate" to Always Trust.</p>
-                    </li>
-                  </ol>
-                </div>
-
-                <div class="os-block" data-os="linux">
-                  <ol class="num-list">
-                    <li>
-                      <h4>Import the maker's GPG key</h4>
-                      <p>Open a terminal in your Downloads folder and run:</p>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-1"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-1"><code>gpg --import RELEASE-SIGNING-KEY.asc</code></pre></div>
-                    </li>
-                    <li>
-                      <h4>Check the checksum file's signature</h4>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-2"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-2"><code>gpg --verify SHA256SUMS.asc SHA256SUMS</code></pre></div>
-                    </li>
-                    <li>
-                      <h4>Check the download itself</h4>
-                      <div class="cmd"><button type="button" class="copy-btn" data-copy="#cmd-lin-3"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-lin-3"><code>sha256sum -c SHA256SUMS</code></pre></div>
-                      <p>Every line should end with <strong>OK</strong>. If any line does not, do not run the file.</p>
-                      <p class="hint">Download RELEASE-SIGNING-KEY.asc and SHA256SUMS first from the v1.0.0 release page, in the same folder as the download.</p>
-                    </li>
-                  </ol>
-                </div>
-
+                <ol class="num-list">
+                  <li><h4>Download the program file, SHA256SUMS, its signature and the public key</h4><p>All from the same official GitHub release page (step 3 links them) or our TubeMarket listing, into the same folder: the program file, <code>SHA256SUMS</code>, <code>&lt;file&gt;.asc</code> and <code>RELEASE-SIGNING-KEY.asc</code>.</p></li>
+                  <li><h4>Check the SHA-256 checksum</h4><p>Windows (PowerShell): <code>Get-FileHash .\instagram-mcp-bridge-v1.0.0-win-x64.exe</code> and compare with the line in SHA256SUMS. macOS/Linux: <code>shasum -a 256 &lt;file&gt;</code> (or <code>sha256sum -c SHA256SUMS</code> on Linux) and compare. If it does not match, do not run the file — download again from the official page.</p></li>
+                  <li><h4>Verify the GPG signature</h4><p><code>gpg --import RELEASE-SIGNING-KEY.asc</code>, confirm the fingerprint is <code>ECF44331323480946DE8CA701DD0739257C2E032</code> (ed25519/1DD0739257C2E032), then <code>gpg --verify &lt;file&gt;.asc &lt;file&gt;</code>. "Good signature" from that fingerprint means the genuine file. Optionally paste the SHA-256 hash into VirusTotal search to see the scan report for exactly this file.</p></li>
+                  <li><h4>Expect the unsigned warning</h4><p>Windows SmartScreen: More info → Run anyway. macOS Gatekeeper: right-click → Open, or System Settings → Privacy &amp; Security → Open Anyway. Only after the checksum matched.</p></li>
+                  <li><h4>Do not expect a window</h4><p>The program is an MCP server with no screen. Double-clicking starts it silently and it exits after 5 minutes idle — that is normal. Your AI launches it after step 5.</p></li>
+                </ol>
                 <div class="grid grid-2">
                   <div class="card">
                     <h4 class="card-title"><svg class="ic"><use href="#i-check"/></svg> Our promise about your PC</h4>
-                    <p>The installer records every file and folder it creates. Uninstall removes everything it added, including the bundled Node.js.</p>
+                    <p>There is no wrapped installer yet — one program file in its own folder. Uninstall is two steps via your AI, then you delete that folder.</p>
                   </div>
                   <div class="card">
                     <h4 class="card-title"><svg class="ic"><use href="#i-info"/></svg> Why there is an extra step</h4>
@@ -1587,42 +1588,41 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
               <!-- Step 3 -->
               <div class="step-panel" data-step="3">
                 <h3 tabindex="-1">Download the installer</h3>
-                <p>v1.0.0 is published on GitHub Releases. Pick the file for <strong data-os-name>Windows</strong> below. One file, no installer wizard — it is a single program with Node.js built in. Put it in its own folder; your settings file (<code>config.json</code>) and <code>uninstall.html</code> go in the same folder.</p>
+                <p>v1.3.3 desktop app is published on GitHub Releases. Pick the installer for <strong data-os-name>Windows</strong> below. Download only from this official release (or our TubeMarket listing).</p>
                 <ul class="plain-list">
-                  <li data-os="windows"><strong>Windows (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-win-x64.exe">instagram-mcp-bridge-v1.0.0-win-x64.exe</a> (73 MB)</li>
-                  <li data-os="macos"><strong>macOS, Apple Silicon (M1/M2/M3/M4):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-macos-arm64">instagram-mcp-bridge-v1.0.0-macos-arm64</a> (90 MB)</li>
-                  <li data-os="macos"><strong>macOS, Intel:</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-macos-x64">instagram-mcp-bridge-v1.0.0-macos-x64</a> (92 MB)</li>
-                  <li data-os="linux"><strong>Linux (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-v1.0.0-linux-x64">instagram-mcp-bridge-v1.0.0-linux-x64</a> (100 MB)</li>
+                  <li data-os="windows"><strong>Windows (64-bit):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.3.3/Instagram.Bridge_1.3.3_x64-setup.exe">Instagram Bridge 1.3.3 x64 setup</a> (24 MB)</li>
+                  <li data-os="macos"><strong>macOS, Apple Silicon (M1/M2/M3/M4):</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.3.3/Instagram.Bridge_1.3.3_aarch64.dmg">Instagram Bridge 1.3.3 aarch64 DMG</a> (40 MB)</li>
+                  <li data-os="macos"><strong>macOS, Intel:</strong> <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.3.3/Instagram.Bridge_1.3.3_x64.dmg">Instagram Bridge 1.3.3 x64 DMG</a> (41 MB)</li>
                 </ul>
-                <p>Also download from the same release page: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/SHA256SUMS">SHA256SUMS</a> (check the file with <code>sha256sum -c SHA256SUMS</code>), <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/instagram-mcp-bridge-code-signing.crt">the self-signed certificate</a> (for step 2), <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.0.0/RELEASE-SIGNING-KEY.asc">the GPG public key</a>, and <code>uninstall.html</code> (put it next to the program file).</p>
+                <p>Also download from the same release page: <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.3.3/SHA256SUMS">SHA256SUMS</a> and <a href="https://github.com/pratapsinghabhishek/instagram-mcp-bridge/releases/download/v1.3.3/RELEASE-SIGNING-KEY.asc">the GPG public key</a> to verify your download. Never import a certificate.</p>
                 <div class="callout callout-warn">
                   <svg class="ic callout-icon"><use href="#i-alert"/></svg>
                   <div>
                     <strong>Honest warnings — read before you run it.</strong>
                     <ul class="plain-list">
-                      <li><strong>Windows:</strong> the file is not signed with a paid certificate, so SmartScreen will warn ("Windows protected your PC"). Check the file name and the SHA-256 checksum, then choose More info → Run anyway. Importing the self-signed certificate (step 2) helps trust, but it does not remove the SmartScreen warning for a new file.</li>
+                      <li><strong>Windows:</strong> the file is not signed with a paid certificate, so SmartScreen will warn ("Windows protected your PC"). Check the file name and the SHA-256 checksum, then choose More info → Run anyway. Do not import any self-signed certificate into your trusted root store — verify the checksum instead (step 2).</li>
                       <li><strong>macOS:</strong> the file is not signed with an Apple Developer ID and not notarised, so Gatekeeper will block it at first ("cannot be opened because the developer cannot be verified"). Right-click the file and choose Open, or use System Settings → Privacy &amp; Security → Open Anyway.</li>
-                      <li><strong>Testing:</strong> all four files were built from the same code and their formats were checked (Windows .exe, macOS binaries, Linux binary), but none of them has been run on a real Windows PC, Mac, or Linux desktop yet — the Linux file still needs its first live run. Run it, check it lists 12 tools, and only then trust it.</li>
+                      <li><strong>Testing:</strong> all four files were built from the same code and their formats were checked (Windows .exe, macOS binaries, Linux binary), but none of them has been run on a real Windows PC, Mac, or Linux desktop yet — the Linux file still needs its first live run. Run it, check it lists 14 tools, and only then trust it.</li>
                       <li><strong>What the file is:</strong> a single program (the bridge) with Node.js inside. It does not install Start-menu shortcuts and it does not set up auto-start by itself — your AI can switch startup mode for you later with <code>set_startup_mode</code>. A full one-click installer (with shortcuts and auto-start) still needs a Windows/Mac build machine.</li>
                     </ul>
                   </div>
                 </div>
                 <div class="card">
                   <h4 class="card-title"><svg class="ic"><use href="#i-zap"/></svg> What you can do today</h4>
-                  <p>Steps 4 and 5 do not need the installer for the Meta part. You can create the Meta App and copy your token now, so you are ready when the installer ships. Press Continue.</p>
+                  <p>Honest status: one-click Instagram connect works now for the app team and invited testers; public access opens after Meta App Review. Other users use the guided --setup wizard with their own Meta App in step 4; the token is saved securely on your PC (never in chat). Press Continue.</p>
                 </div>
               </div>
 
               <!-- Step 4 -->
               <div class="step-panel" data-step="4">
                 <h3 tabindex="-1">Connect Instagram</h3>
-                <p>Five short steps. No coding and no payment, about 10 minutes of clicking.</p>
+                <p>Invited testers: double-click the program and click Connect Instagram in the dashboard, then approve on Facebook — that is all. Public access opens after Meta App Review; until then, other users run the guided setup built into the program — it walks you through your own free Meta App step by step: about 10-15 minutes, no coding, no payment, no review needed for your own account.</p>
                 <ol class="num-list compact">
-                  <li><h4>Create a free Meta App</h4><p>Log in at <a href="https://developers.facebook.com/" target="_blank" rel="noopener noreferrer">developers.facebook.com</a> and create a Business app.</p></li>
-                  <li><h4>Link your Instagram</h4><p>Connect your Instagram Business or Creator account to a Facebook Page.</p></li>
-                  <li><h4>Generate an access token</h4><p>Use Graph API Explorer and tick the four permissions listed below.</p></li>
-                  <li><h4>Copy your Instagram User ID</h4><p>Read it from <code>me/accounts</code>.</p></li>
-                  <li><h4>Paste both into the bridge</h4><p>The bridge window has two boxes: token and ID. Press Save.</p></li>
+                  <li><h4>Run the guided setup</h4><p>Open a terminal in the program's folder and run the program with <code>--setup</code>. It tells you exactly what to click, one step at a time.</p></li>
+                  <li><h4>Link your Instagram</h4><p>Make your Instagram Business or Creator and connect it to a Facebook Page (wizard Step 1).</p></li>
+                  <li><h4>Create your free Meta App</h4><p>At <a href="https://developers.facebook.com/" target="_blank" rel="noopener noreferrer">developers.facebook.com</a> — Business type, and no Instagram/Facebook/Meta words in the name (wizard Step 2).</p></li>
+                  <li><h4>Add Facebook Login</h4><p>Add the Facebook Login product and paste the bridge's local redirect URI into its settings (the dashboard shows it with a Copy button).</p></li>
+                  <li><h4>Click Connect with my app</h4><p>Enter your App ID + App Secret, click Connect with my app, and approve your Page and Instagram account on Facebook. The bridge finds your account itself, checks it read-only, and saves the token securely on your PC. No token to copy.</p></li>
                 </ol>
 
                 <details class="acc acc-plain">
@@ -1632,13 +1632,13 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
                       <li><h4>Log in</h4><p>Open <a href="https://developers.facebook.com/" target="_blank" rel="noopener noreferrer">developers.facebook.com</a> and log in with the Facebook account that owns your Instagram.</p></li>
                       <li><h4>Create the app</h4><p>Click <strong>My Apps</strong> (top right), then <strong>Create App</strong>.</p></li>
                       <li><h4>Pick the type</h4><p>Choose <strong>Other</strong> as the use case, then choose <strong>Business</strong> as the app type.</p></li>
-                      <li><h4>Add the product</h4><p>In the app dashboard click <strong>Add Product</strong> and add <strong>Instagram Graph API</strong>.</p></li>
+                      <li><h4>Add the products</h4><p>In the app dashboard click <strong>Add Product</strong> and add <strong>Instagram</strong>, then add <strong>Facebook Login</strong> the same way.</p></li>
                       <li><h4>Link Page and Instagram</h4><p>In the app's Instagram settings, connect the Facebook Page that is linked to your Instagram Business or Creator account.</p></li>
-                      <li><h4>Open Graph API Explorer</h4><p>Open <a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener noreferrer">Graph API Explorer</a> (left menu, under Tools). Select your app and click <strong>Generate Access Token</strong>.</p></li>
-                      <li><h4>Tick four permissions</h4><p>Add <code>instagram_basic</code>, <code>instagram_content_publish</code>, <code>instagram_manage_insights</code> and <code>pages_show_list</code>. Generate the token and approve the dialog.</p></li>
-                      <li><h4>Find your Instagram User ID</h4><p>In Graph API Explorer call <code>me/accounts?fields=name,instagram_business_account</code>. Copy the <code>instagram_business_account</code> id. That is your Instagram User ID.</p></li>
-                      <li><h4>Make the token last 60 days</h4><p>Open the <a href="https://developers.facebook.com/tools/accesstoken/" target="_blank" rel="noopener noreferrer">Access Token Tool</a>, find your token and click <strong>Extend Access Token</strong>. Copy the long-lived token it gives you.</p></li>
-                      <li><h4>Save in the bridge</h4><p>Paste the token and the Instagram User ID into the bridge window and press Save. The bridge checks them and tells you if something is missing.</p></li>
+                      <li><h4>Paste the redirect URI</h4><p>Open <strong>Facebook Login → Settings</strong> and paste <code>http://localhost:18787/oauth/callback</code> into <strong>Valid OAuth Redirect URIs</strong>, then Save. This local address is how Facebook sends the approval back to the bridge on your PC.</p></li>
+                      <li><h4>Click Connect Instagram</h4><p>Back in the bridge dashboard, enter your App ID + App Secret and click <strong>Connect Instagram</strong>. Facebook asks for the six permissions itself — just approve your Page and Instagram account.</p></li>
+                      <li><h4>No ID hunting</h4><p>The wizard finds your Instagram account from your Page itself — you do not need to copy any ID.</p></li>
+                      <li><h4>Token lasts ~60 days</h4><p>The connection gives a token valid for about 60 days. Your App Secret is used once and never saved.</p></li>
+                      <li><h4>Wizard saves it</h4><p>After a read-only check passes, the wizard saves the account securely on your PC. Never paste the token in chat.</p></li>
                     </ol>
                   </div>
                 </details>
@@ -1653,10 +1653,10 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
               <!-- Step 5 -->
               <div class="step-panel" data-step="5">
                 <h3 tabindex="-1">Connect your AI</h3>
-                <p class="badge badge-planned">Planned flow — ships with the installer</p>
+                <p class="badge badge-planned">Today: copy one config block yourself — automatic wiring is planned, not shipped</p>
                 <ol class="num-list compact">
                   <li><h4>Choose how your AI runs</h4><p>Same PC, or in a browser. The next step changes a little for each.</p></li>
-                  <li><h4>Let the installer do the wiring</h4><p>It sets up the bridge for the AI you picked and tests the connection.</p></li>
+                  <li><h4>Copy the config block</h4><p>Add the bridge to your AI's MCP settings (exact JSON in the README). No installer does this for you yet.</p></li>
                   <li><h4>Approve once, then test</h4><p>You approve the connection one time. After that every post still asks you.</p></li>
                 </ol>
 
@@ -1666,8 +1666,8 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
                     <h4>Same-PC AI</h4>
                     <p class="muted">Claude Code, Codex, VS Code and other tools that run on this PC.</p>
                     <ul class="check-list">
-                      <li>The installer registers the bridge as an MCP server in the tool you pick.</li>
-                      <li>You do not type any address or port.</li>
+                      <li>You add one config block pointing at the program file (README shows it).</li>
+                      <li>No address or port needed for same-PC AI.</li>
                       <li>Everything stays on this one computer.</li>
                     </ul>
                   </div>
@@ -1676,9 +1676,9 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
                     <h4>Browser AI</h4>
                     <p class="muted">ChatGPT and other AIs that run in a web browser.</p>
                     <ul class="check-list">
-                      <li>The installer installs Tailscale, finds your private address and tests the connection.</li>
-                      <li>It shows a green <strong>Connected</strong> message when the test passes.</li>
-                      <li>Your work is 2 clicks: press <strong>Connect ChatGPT / Web AI</strong> in the bridge window, then sign in to the browser and press <strong>Allow</strong> once.</li>
+                      <li>You install Tailscale yourself and run the bridge in HTTP mode — nothing does this automatically yet.</li>
+                      <li>Test with a read-only call first (list your posts) before any real post.</li>
+                      <li>Browser-only AI cannot join a local MCP directly; a same-PC AI (Claude Code, Codex, VS Code) is the easy path today.</li>
                     </ul>
                   </div>
                 </div>
@@ -1689,7 +1689,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
                     <h4>Your bridge is ready — thank you for cooperating</h4>
                     <p>Recommended first test: give your AI one simple photo or video and say:</p>
                     <div class="cmd cmd-inline"><button type="button" class="copy-btn" data-copy="#cmd-test"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button><pre id="cmd-test"><code>Post this using the bridge MCP</code></pre></div>
-                    <p class="hint">The bridge will wake, show you the approval popup and wait for your Yes.</p>
+                    <p class="hint">Your AI must ask your approval in chat before any post — there is no popup. Start with a dry-run/read-only test, not a real post.</p>
                   </div>
                 </div>
               </div>
@@ -1817,14 +1817,14 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
           <div class="section-head">
             <p class="eyebrow">Trust</p>
             <h2 id="cert-title">The certificate, in plain words</h2>
-            <p class="section-sub">Why there is one extra step before download, and what it does and does not prove.</p>
+            <p class="section-sub">Why the program is unsigned, how to verify it, and what that does and does not prove.</p>
           </div>
 
           <div class="grid grid-2">
             <div class="card reveal">
               <span class="badge badge-ok">What we use</span>
               <h3>Free route: self-signed</h3>
-              <p>The maker signs the release files with his own certificate. It costs ₹0. Your system does not know that certificate yet, so you will import it once. The certificate is published with v1.0.0 — download <code>instagram-mcp-bridge-code-signing.crt</code> from the release page.</p>
+              <p>Release files carry SHA-256 checksums (<code>SHA256SUMS</code>) and detached GPG signatures (<code>&lt;file&gt;.asc</code> for every file, signed with ed25519/1DD0739257C2E032, fingerprint <code>ECF44331323480946DE8CA701DD0739257C2E032</code>) published on the release page. Download only from our GitHub Release or TubeMarket listing, verify the checksum and signature before running — that is the trust check. Do not import any self-signed certificate into your trusted root store.</p>
             </div>
             <div class="card reveal">
               <span class="badge">Not used</span>
@@ -1843,16 +1843,16 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
             <div class="tab-panel" role="tabpanel" id="tabpanel-windows" aria-labelledby="tab-windows" data-tab-panel="windows">
               <h4>Windows</h4>
               <dl class="def-list">
-                <dt>What you do</dt><dd>Import the bridge certificate into Trusted Root Certification Authorities.</dd>
-                <dt>Where it lives</dt><dd>The certificate store of this PC (Local Machine).</dd>
+                <dt>What you do</dt><dd>Verify the SHA-256 checksum against SHA256SUMS. Do not import any certificate into your trusted root store.</dd>
+                <dt>Where it lives</dt><dd>Nothing is installed into your system trust store.</dd>
                 <dt>What you may still see</dt><dd>SmartScreen may still warn on the first run, because the file is new and has no reputation. Check the file name and source, then choose More info → Run anyway.</dd>
               </dl>
             </div>
             <div class="tab-panel" role="tabpanel" id="tabpanel-macos" aria-labelledby="tab-macos" data-tab-panel="macos">
               <h4>macOS</h4>
               <dl class="def-list">
-                <dt>What you do</dt><dd>Add the certificate to the System keychain and set it to Always Trust.</dd>
-                <dt>Where it lives</dt><dd>Keychain Access → System.</dd>
+                <dt>What you do</dt><dd>Verify the SHA-256 checksum. Do not add any certificate as Always Trust.</dd>
+                <dt>Where it lives</dt><dd>Nothing is added to your keychain.</dd>
                 <dt>What you may still see</dt><dd>Gatekeeper may still warn the first time. Right-click the app and choose Open, or use System Settings → Privacy &amp; Security → Open Anyway.</dd>
               </dl>
             </div>
@@ -1873,7 +1873,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
               <li><h4>One signing key</h4><p>The maker creates a signing key on his own machine and keeps the private half private.</p></li>
               <li><h4>Each release file is signed</h4><p>Each file is signed with the GPG key and the SHA-256 checksums are published. The <code>.asc</code> signature sits next to each file on the release page.</p></li>
               <li><h4>The public half is published here</h4><p>The certificate (Windows, macOS) and the GPG key (Linux) are published next to the release files.</p></li>
-              <li><h4>You import it once</h4><p>That is the trust step. After that your PC can tell that a file really came from that key.</p></li>
+              <li><h4>You verify the checksum</h4><p>That is the trust step: the file you downloaded matches the published hash.</p></li>
               <li><h4>Tampering breaks it</h4><p>If anyone edits the file, the signature no longer matches and the check fails.</p></li>
             </ol>
           </div>
@@ -1883,10 +1883,10 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
             <div>
               <strong>The honest limits of a self-signed certificate</strong>
               <ul class="plain-list">
-                <li>It is trusted only on PCs where you did the trust step.</li>
+                <li>A checksum only helps if you actually check it before running.</li>
                 <li>SmartScreen or Gatekeeper may still warn the first time.</li>
                 <li>It proves the file came from the key you imported. It does not mean a big company checked us.</li>
-                <li>The certificate file is published with v1.0.0 (<code>instagram-mcp-bridge-code-signing.crt</code> on the release page). It is self-signed: importing it tells your PC to trust it, but Windows SmartScreen and macOS Gatekeeper may still warn the first time.</li>
+                <li>Windows SmartScreen and macOS Gatekeeper will warn because the file is unsigned/not notarised. That is expected; the checksum is how you know the file is the published one.</li>
               </ul>
             </div>
           </div>
@@ -1930,7 +1930,7 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
             <div class="cmd-head"><span><svg class="ic"><use href="#i-message"/></svg> AI prompt</span><button type="button" class="copy-btn" data-copy="#ai-prompt"><svg class="ic"><use href="#i-copy"/></svg><span class="copy-label">Copy</span></button></div>
             <pre id="ai-prompt"><code>I want to set up the Instagram Posting MCP Bridge on my PC. It is a small local Node.js MCP server made by Abhishek (MIT licensed, free, GitHub: https://github.com/pratapsinghabhishek). It lets an AI post Reels, feed posts and stories to Instagram through the official Meta Graph API, and it asks for my approval before every post.
 
-Please guide me one step at a time. Do not run any command until I say yes. Do not skip the trust step for my operating system. When we reach the Meta App part, tell me exactly what to click. Never claim the installer is signed or scanned, because it is not yet. At the end, help me test with one simple photo.</code></pre>
+Please guide me one step at a time. Do not run any command until I say yes. Do not skip the checksum verification, and never tell me to import a certificate into my trusted root store. One-click connect is for invited testers until Meta App Review clears for the public, so guide me through the program's --setup wizard and creating my own Meta App, telling me exactly what to click; never ask me to paste my token in chat. Never claim the installer is signed or scanned, because it is not yet. At the end, help me test with one simple photo.</code></pre>
           </div>
         </section>
 
@@ -1952,7 +1952,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
               <span class="badge badge-planned">Will be signed</span>
             </div>
             <div class="status-row reveal">
-              <div class="status-main"><h3>VirusTotal scan</h3><p>Not done yet. The installer will be scanned and the report will be linked here.</p></div>
+              <div class="status-main"><h3>VirusTotal scan</h3><p>Check any download yourself: paste its SHA-256 hash (from SHA256SUMS) into VirusTotal search to see the report for exactly that file. Report links are recorded in each release's notes after the maintainer's signing step.</p></div>
               <span class="badge badge-planned">Will be scanned</span>
             </div>
             <div class="status-row reveal">
@@ -2013,7 +2013,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
                 <li>Maximum file size: 100 MB</li>
                 <li>Video size: 1080×1920 (9:16)</li>
                 <li>Caption: maximum 2,200 characters</li>
-                <li>A cover image is required</li>
+                <li>Cover image optional — without one, a frame from the video is used</li>
               </ul>
             </div>
             <div class="card">
@@ -2035,7 +2035,7 @@ Please guide me one step at a time. Do not run any command until I say yes. Do n
             <div class="card">
               <h3 class="card-title"><svg class="ic"><use href="#i-trash"/></svg> What gets removed</h3>
               <ul class="check-list">
-                <li>The installer records every file and folder it creates.</li>
+                <li>One program file in its own folder — no wrapped installer yet; delete the folder after uninstall.</li>
                 <li>Uninstall removes all of them, including the bundled Node.js.</li>
                 <li>Your access token is your choice: keep it for a reinstall, or delete it with the checkbox.</li>
               </ul>
@@ -2213,7 +2213,7 @@ SOFTWARE.</code></pre>
           </details>
           <details class="acc">
             <summary><span>Why is a Reel limited to 90 seconds?</span><svg class="ic ic-chev"><use href="#i-chevron"/></svg></summary>
-            <div class="acc-body"><p>That is Instagram's limit for publishing Reels through the API: up to 90 seconds, up to 100 MB, 1080×1920, with a cover image. The caption can be up to 2,200 characters.</p></div>
+            <div class="acc-body"><p>That is Instagram's limit for publishing Reels through the API: up to 90 seconds, up to 100 MB, 1080×1920. A cover image is optional — without one, a frame from the video is used. The caption can be up to 2,200 characters.</p></div>
           </details>
           <details class="acc">
             <summary><span>Is the installer signed or scanned?</span><svg class="ic ic-chev"><use href="#i-chevron"/></svg></summary>

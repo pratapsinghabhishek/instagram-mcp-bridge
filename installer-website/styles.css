@@ -1243,3 +1243,56 @@ html:not(.js) .tab-panel + .tab-panel { margin-top: 0.8rem; }
 @media (max-width: 380px) {
   .nav { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ===== Premium upgrade layer (19 Dec 2026) — design only ===== */
+:root{--radius:18px}
+body{background:
+ radial-gradient(900px 500px at 85% -10%,rgba(122,63,242,.20),transparent 60%),
+ radial-gradient(800px 480px at -10% 20%,rgba(214,41,118,.14),transparent 60%),
+ radial-gradient(700px 500px at 60% 110%,rgba(247,119,55,.10),transparent 60%),
+ var(--bg);background-attachment:fixed}
+.sidebar{background:linear-gradient(180deg,#0d1020,#0a0d18 60%,#120e22);backdrop-filter:blur(14px)}
+.brand-mark svg{filter:drop-shadow(0 6px 18px rgba(214,41,118,.45));transition:transform .35s cubic-bezier(.2,.8,.2,1)}
+.brand:hover .brand-mark svg{transform:rotate(-6deg) scale(1.06)}
+.nav-btn{transition:all .25s ease;border-radius:12px}
+.nav-btn:hover{transform:translateX(3px)}
+.nav-btn[aria-current="page"]{background:linear-gradient(90deg,rgba(122,63,242,.28),rgba(214,41,118,.20));box-shadow:inset 0 0 0 1px rgba(214,41,118,.35)}
+.topbar{backdrop-filter:blur(16px) saturate(1.4)}
+.hero{position:relative;padding:clamp(1.4rem,3vw,2.6rem);border-radius:26px;overflow:hidden;
+ background:linear-gradient(150deg,rgba(122,63,242,.16),rgba(214,41,118,.10) 45%,rgba(247,119,55,.08)),var(--surface);
+ border:1px solid var(--border);box-shadow:var(--shadow-lg)}
+.hero::before{content:"";position:absolute;inset:-40% -20% auto auto;width:560px;height:560px;border-radius:50%;
+ background:radial-gradient(circle,rgba(214,41,118,.35),transparent 65%);filter:blur(30px);pointer-events:none;
+ animation:heroGlow 9s ease-in-out infinite alternate}
+@keyframes heroGlow{from{transform:translate(0,0) scale(1)}to{transform:translate(-70px,50px) scale(1.15)}}
+.hero h1{font-size:clamp(2.2rem,4.6vw,3.6rem);font-weight:850;letter-spacing:-.035em;
+ background:linear-gradient(92deg,var(--text) 30%,#c084fc 55%,#f472b6 75%,#fb923c);
+ -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.hero .lead{font-size:1.08rem;max-width:56ch}
+.card,.panel,.wizard,.approval-card,.ready-card{border-radius:var(--radius);
+ background:linear-gradient(165deg,var(--surface),var(--surface-2));
+ transition:transform .3s cubic-bezier(.2,.8,.2,1),box-shadow .3s ease,border-color .3s ease}
+.card:hover,.flow-step:hover{transform:translateY(-4px);box-shadow:var(--shadow-lg);border-color:rgba(214,41,118,.45)}
+.flow-step{transition:transform .3s cubic-bezier(.2,.8,.2,1),box-shadow .3s ease}
+.flow-step .num,.learn-num{background:var(--grad);color:#fff;box-shadow:0 6px 16px rgba(214,41,118,.4)}
+.btn{border-radius:999px;font-weight:700;transition:all .25s cubic-bezier(.2,.8,.2,1)}
+.btn-primary{background-size:180% 180%;animation:gradShift 6s ease infinite;box-shadow:0 10px 28px rgba(214,41,118,.4)}
+.btn-primary:hover{transform:translateY(-2px) scale(1.02);box-shadow:0 16px 36px rgba(214,41,118,.5)}
+@keyframes gradShift{0%,100%{background-position:0% 50%}50%{background-position:100% 50%}}
+.badge{border-radius:999px;font-weight:650}
+.section-head h2{font-size:clamp(1.7rem,3vw,2.4rem);font-weight:820;letter-spacing:-.03em}
+.eyebrow{text-transform:uppercase;letter-spacing:.14em;font-weight:800;
+ background:var(--grad);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+.os-card{border-radius:18px;transition:all .25s ease}
+.os-card:hover{transform:translateY(-3px)}
+.os-card.is-selected{border-color:var(--accent);box-shadow:0 12px 30px rgba(214,41,118,.25)}
+.progress-fill{background:var(--grad);transition:width .5s cubic-bezier(.2,.8,.2,1)}
+.stepper .dot{transition:all .3s ease}
+.stepper .is-active .dot{background:var(--grad);color:#fff;box-shadow:0 6px 16px rgba(214,41,118,.45);transform:scale(1.12)}
+details.acc{border-radius:16px;transition:border-color .25s ease}
+details.acc:hover{border-color:rgba(214,41,118,.4)}
+html.reveal-ready .reveal{transform:translateY(22px);transition:opacity .7s ease,transform .7s cubic-bezier(.2,.8,.2,1)}
+.switch{transition:all .3s ease}
+a{transition:color .2s ease}
+@media (max-width:760px){.hero{padding:1.3rem;border-radius:20px}.hero h1{font-size:2.05rem}.btn{width:100%;justify-content:center}}
+@media (prefers-reduced-motion:reduce){.hero::before,.btn-primary{animation:none}*{transition-duration:.01ms!important}}
