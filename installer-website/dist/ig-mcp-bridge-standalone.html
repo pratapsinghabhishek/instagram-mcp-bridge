@@ -1320,6 +1320,35 @@ a{transition:color .2s ease}
 @media (prefers-reduced-motion:reduce){.hero::before,.btn-primary{animation:none}*{transition-duration:.01ms!important}}
 
 </style>
+
+<style id="v2-redesign">
+:root{--bg:#07030f!important;--surface:rgba(255,255,255,.055)!important;--border:rgba(255,255,255,.14)!important;--text:#fff!important;--muted:#cfc6e8!important}
+html{scroll-behavior:smooth}body{background:#07030f!important;color:#fff!important;overflow-x:hidden}
+#bg-canvas{position:fixed;inset:0;z-index:0;pointer-events:none}
+#mouse-glow{position:fixed;width:520px;height:520px;border-radius:50%;pointer-events:none;z-index:1;background:radial-gradient(circle,rgba(214,41,118,.28),rgba(122,63,242,.14) 40%,transparent 70%);transform:translate(-50%,-50%);mix-blend-mode:screen}
+body>*{position:relative;z-index:2}
+.topbar{backdrop-filter:blur(18px);background:rgba(10,4,24,.72)!important;border-bottom:1px solid rgba(255,255,255,.12)!important;position:sticky;top:0;z-index:50}
+.hero{min-height:calc(100svh - 76px);display:grid;align-content:center;padding:clamp(20px,4vh,48px) 0!important}
+.hero h1{font-size:clamp(2.4rem,6.2vw,5.6rem)!important;line-height:.98!important;letter-spacing:-.04em;background:linear-gradient(92deg,#fff 10%,#feda75 32%,#fa7e1e 48%,#d62976 66%,#962fbf 84%,#4f5bd5);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent!important;animation:gradflow 7s ease infinite}
+@keyframes gradflow{0%,100%{background-position:0 50%}50%{background-position:100% 50%}}
+.card,.panel,.wizard,.approval-card,.ready-card,.hero-panel,.os-card,.tool-card,.faq-item{border-radius:22px!important;background:linear-gradient(145deg,rgba(255,255,255,.09),rgba(255,255,255,.03))!important;border:1px solid rgba(255,255,255,.16)!important;backdrop-filter:blur(16px);box-shadow:0 24px 60px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18)!important;transition:transform .35s cubic-bezier(.2,.8,.2,1),box-shadow .35s;transform-style:preserve-3d;will-change:transform}
+.card:hover,.panel:hover,.os-card:hover,.tool-card:hover{box-shadow:0 34px 80px rgba(214,41,118,.28),inset 0 1px 0 rgba(255,255,255,.25)!important}
+.btn-primary{background:linear-gradient(92deg,#fa7e1e,#d62976,#962fbf)!important;background-size:200% 100%;border:0!important;color:#fff!important;box-shadow:0 14px 38px rgba(214,41,118,.45);transition:.3s}
+.btn-primary:hover{background-position:100% 0;transform:translateY(-3px) scale(1.02)}
+.btn{transition:.25s}.btn:hover{transform:translateY(-2px)}
+.marquee{overflow:hidden;transform:rotate(-1.2deg) scale(1.02);background:linear-gradient(92deg,#fa7e1e,#d62976,#962fbf,#4f5bd5);padding:14px 0;margin:34px 0;border-block:1px solid rgba(255,255,255,.35)}
+.marquee-track{display:flex;gap:38px;width:max-content;white-space:nowrap;font-weight:900;letter-spacing:.14em;animation:marq 22s linear infinite;color:#fff}
+.marquee:hover .marquee-track{animation-play-state:paused}
+@keyframes marq{to{transform:translateX(-50%)}}
+.reveal,.section{animation:none}
+.io-hidden{opacity:0;transform:translateY(34px) scale(.985)}
+.io-in{opacity:1;transform:none;transition:opacity .8s ease,transform .8s cubic-bezier(.2,.8,.2,1)}
+.progress-fill{background:linear-gradient(90deg,#fa7e1e,#d62976,#962fbf)!important;transition:width .6s cubic-bezier(.2,.8,.2,1)!important}
+.stepper li{transition:.3s}
+a{color:#f9a8d4}
+@media(max-width:760px){.hero{min-height:auto;padding-top:28px!important}.hero h1{font-size:clamp(2.25rem,11vw,3.4rem)!important}.btn{width:100%;justify-content:center}#mouse-glow{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -2816,6 +2845,28 @@ SOFTWARE.</code></pre>
   root.classList.remove('js-loading');
 })();
 
+</script>
+
+<script id="v2-redesign-js">
+(function(){
+const c=document.createElement('canvas');c.id='bg-canvas';document.body.prepend(c);
+const glow=document.createElement('div');glow.id='mouse-glow';document.body.append(glow);
+addEventListener('pointermove',e=>{glow.style.left=e.clientX+'px';glow.style.top=e.clientY+'px';mx=e.clientX/innerWidth-.5;my=e.clientY/innerHeight-.5});
+let mx=0,my=0;const x=c.getContext('2d');let W,H,ps=[];
+function rs(){W=c.width=innerWidth;H=c.height=innerHeight;ps=Array.from({length:Math.min(90,W/14)},()=>({x:Math.random()*W,y:Math.random()*H,r:Math.random()*2.2+.6,s:Math.random()*.45+.12,h:[28,335,275,230][Math.random()*4|0]}))}
+rs();addEventListener('resize',rs);
+(function draw(t){x.clearRect(0,0,W,H);
+for(let i=0;i<4;i++){x.beginPath();for(let px=0;px<=W;px+=14){let py=H*(.22+i*.18)+Math.sin(px*.004+t*.00045+i*1.7)*70+my*40*(i+1);px?x.lineTo(px,py):x.moveTo(px,py)}x.strokeStyle=`hsla(${[28,335,275,230][i]},95%,65%,.20)`;x.lineWidth=52-i*8;x.stroke()}
+ps.forEach(p=>{p.y-=p.s;p.x+=Math.sin(t*.001+p.y*.01)*.25+mx*.4;if(p.y<-5){p.y=H+5;p.x=Math.random()*W}x.beginPath();x.arc(p.x,p.y,p.r,0,7);x.fillStyle=`hsla(${p.h},95%,72%,.75)`;x.fill()});
+requestAnimationFrame(draw)})(0);
+const hero=document.querySelector('.hero');
+if(hero){const m=document.createElement('div');m.className='marquee';m.innerHTML='<div class="marquee-track">'+('<span>POST WITH AI ✦ YOU PRESS YES ✦ WINDOWS ✦ MAC ✦ ANY AI ✦ FREE ✦ </span>').repeat(4)+'</div>';hero.after(m)}
+document.querySelectorAll('.card,.panel,.os-card,.tool-card,.hero-panel,.wizard').forEach(el=>{
+el.addEventListener('pointermove',e=>{const r=el.getBoundingClientRect(),dx=(e.clientX-r.left)/r.width-.5,dy=(e.clientY-r.top)/r.height-.5;el.style.transform=`perspective(900px) rotateY(${dx*7}deg) rotateX(${-dy*7}deg) translateY(-4px)`});
+el.addEventListener('pointerleave',()=>el.style.transform='')});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('io-in');io.unobserve(e.target)}}),{threshold:.12});
+document.querySelectorAll('.card,.panel,.section h2,.faq-item,.tool-card').forEach(el=>{el.classList.add('io-hidden');io.observe(el)});
+})();
 </script>
 </body>
 </html>
